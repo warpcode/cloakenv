@@ -60,9 +60,9 @@ func TestHelpOutputs(t *testing.T) {
 		}
 	})
 
-	t.Run("PrintRunHelp_OmitDeprecatedAndRemovedFlags", func(t *testing.T) {
+	t.Run("PrintRunHelp_OmitRemovedFlags", func(t *testing.T) {
 		stdout, _ := captureOutput(t, PrintRunHelp)
-		for _, omitted := range []string{"--skip-autoload", "-e KEY=uri", "-t template", "-m entry-uri", "-i KEY", "--key-format"} {
+		for _, omitted := range []string{"-e KEY=uri", "-t template", "-m entry-uri", "-i KEY", "--key-format"} {
 			if strings.Contains(stdout, omitted) {
 				t.Errorf("PrintRunHelp() should not contain %q, got:\n%s", omitted, stdout)
 			}

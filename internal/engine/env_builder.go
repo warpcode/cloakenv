@@ -76,7 +76,7 @@ func formatEnvMap(envMap map[string]string) []string {
 
 // resolveAutoloadEnvs resolves an ordered slice of AutoloadEnvItem (named envs and inline maps)
 // into a flat map[string]string where later items override earlier items and inline template
-// values can reference previously resolved variables.
+// values can reference earlier resolved variables.
 func (eb *EnvBuilder) resolveAutoloadEnvs(ctx context.Context, items []config.AutoloadEnvItem) (map[string]string, error) {
 	resolved := make(map[string]string)
 	if len(items) == 0 {

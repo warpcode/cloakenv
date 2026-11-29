@@ -346,31 +346,6 @@ func TestRun_Autoload(t *testing.T) {
 		}
 	})
 
-	t.Run("Disables autoload when deprecated hidden alias --skip-autoload flag is passed", func(t *testing.T) {
-		runArgs := []string{
-			"--skip-autoload",
-			"--",
-			os.Args[0], "-test.run=TestHelperProcess",
-		}
-		cmd := exec.Command(os.Args[0], "-test.run=TestRun_Autoload")
-		argsData, _ := json.Marshal(runArgs)
-		cmd.Env = append(os.Environ(),
-			"GO_WANT_RUN_AUTOLOAD_SUBPROCESS=1",
-			"RUN_ARGS="+string(argsData),
-			"GO_WANT_HELPER_PROCESS=1",
-		)
-
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("Subprocess failed: %v, output: %s", err, string(out))
-		}
-
-		output := string(out)
-		if strings.Contains(output, "CLOAKENV_TEST_AUTOLOAD_VAR=") {
-			t.Errorf("Expected output NOT to contain CLOAKENV_TEST_AUTOLOAD_VAR with --skip-autoload flag, but got:\n%s", output)
-		}
-	})
-
 	t.Run("Autoloads regex match and transforms command", func(t *testing.T) {
 		runArgs := []string{
 			"--",
@@ -762,5 +737,27 @@ func TestPrintDryRunPreview_MasksSecretsInTemplatePath(t *testing.T) {
 	}
 	if !strings.Contains(out, "/tmp/<REDACTED>.yaml") || !strings.Contains(out, "/tmp/direct-<REDACTED>.env") {
 		t.Fatalf("expected masked paths in dry-run preview, got:\n%s", out)
+	}
+}
+
+func TestRun_RejectsRemovedSkipAutoloadFlag(t *testing.T) {
+	origStderr := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = w
+	defer func() { os.Stderr = origStderr }()
+
+	code := Run([]string{"--skip-autoload", "--", "echo", "hi"}, &config.Config{})
+	_ = w.Close()
+
+	var buf bytes.Buffer
+	_, _ = buf.ReadFrom(r)
+	if code != 1 {
+		t.Fatalf("expected exit code 1 for removed --skip-autoload flag, got %d", code)
+	}
+	if !strings.Contains(buf.String(), "unknown flag: --skip-autoload") {
+		t.Fatalf("expected unknown flag error for --skip-autoload, got %q", buf.String())
 	}
 }

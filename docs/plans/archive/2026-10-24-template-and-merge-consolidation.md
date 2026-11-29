@@ -1,5 +1,8 @@
 # `2026-10-24-template-and-merge-consolidation` — Unified Go `text/template` Engine, Per-Entry Vault Attributes, and Composed `custom_vault` Entities
 
+> [!NOTE]
+> **Archived Design Record**: This historical planning document predates ADR-0003 and is retained for historical context only. It does not describe the current `cloakenv` configuration or CLI surface.
+
 > **Status**: Done
 > **Created**: 2026-10-24 · **Archived**: 2026-11-04 · **Parent**: none
 > **Charter**: Replace `${scheme://...}` string interpolation with a unified Go `text/template` (`{{ ... }}`) engine, enable per-entry computed/templated `attributes:` across all vault types, support entry-metadata interpolation in `mapping.key`, and expand `custom_vault` entities into composable single-entry K/V stores that can merge, filter, map, and format entries from any vault or `search` provider for config generation (`get`/`show`) and environment injection (`run`).
@@ -28,7 +31,7 @@
 - **Statement**: Do not add new CLI template flags (such as `--render` or `-T`) to `show`, `search`, or `run` in this initiative.
 - **Rationale**: Templating is managed cleanly through `config.yaml` (`templates:`, vault/entity `attributes:`) and retrieved via existing `get`, `show`, `search`, and `run` commands.
 
-### `NG-002`: Legacy `${scheme://...}` Dual-Syntax Support [Accepted]
+### `NG-002`: Pre-existing `${scheme://...}` Dual-Syntax Support [Accepted]
 - **Statement**: Do not maintain backward-compatible `${scheme://...}` interpolation alongside `{{ ... }}`.
 - **Rationale**: Maintaining two interpolation syntaxes complicates escaping and template evaluation; bare `scheme://...` URIs remain supported in CLI flags (`get`, `show`, `-e`, `-m`), `merge:`, and `autoload.env`.
 
@@ -91,12 +94,12 @@
 
 ### `REQ-006`: Composed `custom_vault` Entities with Multi-Source Merging [Accepted] — P0
 - **Depends On**: `G-003`, `REQ-002`, `REQ-004`, `REQ-005`
-- **Statement**: WHEN an entity under `custom_vault.entities.<name>` specifies composition keys (`merge`, `attributes`, `mapping`, `include_fields`, `exclude_fields`, `key_format`, `resolve_values`), `CustomVaultProvider` and `config` SHALL validate that no unknown top-level keys exist on that entity (while treating entities without composition keys as legacy flat attribute maps), expand all `merge:` URIs (including multi-entry `<vault>://` URIs via `Search`), apply the entity's `include_fields` -> `exclude_fields` -> `mapping` -> `key_format` to each source entry, fold them deterministically into `.attributes` (and populate `.entries`), and evaluate the entity's `attributes:` on the merged result.
+- **Statement**: WHEN an entity under `custom_vault.entities.<name>` specifies composition keys (`merge`, `attributes`, `mapping`, `include_fields`, `exclude_fields`, `key_format`, `resolve_values`), `CustomVaultProvider` and `config` SHALL validate that no unknown top-level keys exist on that entity (while treating entities without composition keys as flat attribute maps), expand all `merge:` URIs (including multi-entry `<vault>://` URIs via `Search`), apply the entity's `include_fields` -> `exclude_fields` -> `mapping` -> `key_format` to each source entry, fold them deterministically into `.attributes` (and populate `.entries`), and evaluate the entity's `attributes:` on the merged result.
 - **Acceptance Criteria**:
   - [x] Given a `custom_vault` entity `jules` with `merge: ["openrouter://", "work://ai/jules"]`, `mapping: [{ match: "^Password$", key: "{{ .meta.Title | env }}_API_KEY" }]`, `key_format: "env"`, and `attributes: { dotenv: "{{ .attributes | toEnv }}" }`, when `GetEntry("jules")` or `GetSecret("jules:dotenv")` or `run -m config://jules` is called, then all entries from `openrouter://` and `work://ai/jules` are transformed per source entry, merged in deterministic order, and rendered into `dotenv`.
   - [x] Given a `custom_vault` entity with `merge: ["models://"]` and an `attributes:` template using `{{ range .entries }}[{{ .meta.Title }}]={{ .attributes.Password }}{{ end }}`, when evaluated, then `.entries` contains the ordered slice of transformed source entries.
   - [x] Given a `custom_vault` entity that includes `merge:` alongside a misspelled top-level key `include_feilds:`, when `config.Load` runs, then config validation fails with an unknown field error.
-  - [x] Given a legacy `custom_vault` entity `custom1: { username: "bob", Password: "123", tags: ["test"] }` with no composition keys, when loaded and queried, then `username` and `Password` resolve as attributes with 100% backward compatibility.
+  - [x] Given a flat `custom_vault` entity `custom1: { username: "bob", Password: "123", tags: ["test"] }` with no composition keys, when loaded and queried, then `username` and `Password` resolve as attributes with full compatibility.
 - **Rationale**: Delivers single-entry K/V consolidation and post-merge templating without overloading `SearchProvider`.
 
 ### `REQ-007`: Multi-Entry Vault URI Expansion in CLI `-m` and `autoload.merge` [Accepted] — P1
@@ -117,7 +120,7 @@
 | Performance & scale | Templates are compiled once or cached; concurrent merge resolution remains bounded by `maxConcurrency = 16` (`REQ-006`, `REQ-007`). |
 | Reliability & failure handling | `missingkey=error` catches missing template keys; recursion depth capped at 5 across all template/URI calls (`REQ-002`). |
 | Observability | Descriptive error wrapping naming vault, entity, attribute key, and template name on parse/render failure (`REQ-001`, `REQ-002`). |
-| Migration, compatibility & rollback | Legacy flat `custom_vault` entities remain 100% compatible (`REQ-006`); `${scheme://...}` examples and tests migrated to `{{ get "scheme://..." }}` (`TSK-006`). |
+| Compatibility & rollback | Flat `custom_vault` entities remain compatible (`REQ-006`); `${scheme://...}` examples and tests updated to `{{ get "scheme://..." }}` (`TSK-006`). |
 | Accessibility | N/A (CLI / backend secret orchestrator with no GUI). |
 | Cross-platform (Linux/macOS) | Path handling in `templates:` and `includeFile` uses `filepath` and cross-platform home expansion; tests pass on Linux, macOS, and Windows (`REQ-001`). |
 | Docs & communication | Update `README.md`, `examples/config.yaml`, and `AGENTS.md` to reflect `{{ ... }}` templating and composed `custom_vault` entities (`TSK-006`). |
