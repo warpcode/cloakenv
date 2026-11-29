@@ -16,6 +16,25 @@ audit:
   log_path: "~/.config/cloakenv/audit.jsonl"
   format: "jsonl"                              # "jsonl" (default) or "json"
 
+# External command execution policy for the `exec` template function (opt-in, argv-only)
+# exec:
+#   enabled: false                             # Set true to allow `exec` in templates/set/autoload
+#   timeout: "5s"                              # Default 5s; maximum 60s
+#   max_output_bytes: 1048576                  # Default 1 MiB; maximum 16 MiB
+#   inherit_env: false                         # Default false (isolated child environment)
+#   cwd: ""                                    # Optional working directory (~ expansion supported)
+#   env:
+#     PATH: "/usr/local/bin:/usr/bin:/bin"
+#   allow:
+#     - "gh"                                   # Bare binary name resolved via PATH
+#     - "/usr/bin/op"                          # Absolute binary path
+#   mask_output: true                          # Register exec stdout in MaskSecrets (default true)
+#   allow_args:                                # Optional per-command argv prefixes
+#     gh:
+#       - ["auth", "token"]
+#     op:
+#       - ["read"]
+
 # Configured read-only vaults (pure retrieval backends; env and keyring are also available implicitly)
 vaults:
   work:

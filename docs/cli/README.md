@@ -112,7 +112,7 @@ cloakenv [-c config_path] cache prune
 
 ## `doctor` — Diagnose Environment & Config
 
-Validates `config.yaml` syntax and schema, legacy key rejections, template syntax, autoload regexes, cache directory permissions (`0700`), provider dependencies (`gpg`, `.kdbx` / key file accessibility), and stale ephemeral files.
+Validates `config.yaml` syntax and schema, retired key rejections, template syntax, autoload regexes, `exec:` allowlist policy (resolving paths without executing), cache directory permissions (`0700`), provider dependencies (`gpg`, `.kdbx` / key file accessibility), and stale ephemeral files.
 
 ```bash
 cloakenv [-c config_path] doctor [--strict]

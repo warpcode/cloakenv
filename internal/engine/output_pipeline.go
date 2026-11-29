@@ -40,17 +40,21 @@ type MatchedEntrySummary struct {
 
 // EnvBuildResult contains the flattened environment map plus secret-free build metadata.
 type EnvBuildResult struct {
-	Env     map[string]string
-	Sources []MatchedEntrySummary
+	Env         map[string]string
+	Sources     []MatchedEntrySummary
+	Warnings    []string
+	MaskSecrets []string
 }
 
 // TemplateRenderResult contains rendered content, driver metadata, post-rules entries,
 // and secret-free match summaries.
 type TemplateRenderResult struct {
-	Driver  string
-	Content string
-	Entries []map[string]string
-	Sources []MatchedEntrySummary
+	Driver      string
+	Content     string
+	Entries     []map[string]string
+	Sources     []MatchedEntrySummary
+	Warnings    []string
+	MaskSecrets []string
 }
 
 // VaultEntryFetcher retrieves all raw entries for a vault name.
@@ -136,9 +140,16 @@ func EvaluateQueryPredicate(query string, rawEntry map[string]any) (bool, error)
 	if strings.TrimSpace(query) == "" {
 		return true, nil
 	}
-	t, err := texttemplate.New("query").Funcs(ruleTemplateFuncs()).Option("missingkey=error").Parse(query)
+	queryFuncs := ruleTemplateFuncs()
+	queryFuncs["exec"] = func(args ...any) (string, error) {
+		return "", fmt.Errorf("exec is not allowed in query context")
+	}
+	t, err := texttemplate.New("query").Funcs(queryFuncs).Option("missingkey=error").Parse(query)
 	if err != nil {
 		return false, fmt.Errorf("invalid query template: %w", err)
+	}
+	if config.TemplateUsesFunc(t, "exec") {
+		return false, fmt.Errorf("invalid query template: exec is not allowed in query context")
 	}
 
 	queryCtx := make(map[string]any, len(rawEntry)+7)
@@ -177,9 +188,11 @@ func EvaluateQueryPredicate(query string, rawEntry map[string]any) (bool, error)
 
 // EnvsBuilder resolves named `envs:` configurations into flat map[string]string maps.
 type EnvsBuilder struct {
-	cfg     *config.Config
-	fetcher VaultEntryFetcher
-	rules   *RuleEngine
+	cfg         *config.Config
+	fetcher     VaultEntryFetcher
+	rules       *RuleEngine
+	execRunner  *ExecRunner
+	auditLogger *audit.Logger
 }
 
 // NewEnvsBuilder constructs an EnvsBuilder backed by ProviderManager and RuleEngine.
@@ -188,9 +201,10 @@ func NewEnvsBuilder(cfg *config.Config, pm *ProviderManager, rules *RuleEngine) 
 		rules = NewRuleEngine()
 	}
 	return &EnvsBuilder{
-		cfg:     cfg,
-		fetcher: &providerManagerEntryFetcher{pm: pm},
-		rules:   rules,
+		cfg:        cfg,
+		fetcher:    &providerManagerEntryFetcher{pm: pm},
+		rules:      rules,
+		execRunner: newExecRunnerFromConfig(cfg),
 	}
 }
 
@@ -200,10 +214,18 @@ func NewEnvsBuilderWithFetcher(cfg *config.Config, fetcher VaultEntryFetcher, ru
 		rules = NewRuleEngine()
 	}
 	return &EnvsBuilder{
-		cfg:     cfg,
-		fetcher: fetcher,
-		rules:   rules,
+		cfg:        cfg,
+		fetcher:    fetcher,
+		rules:      rules,
+		execRunner: newExecRunnerFromConfig(cfg),
 	}
+}
+
+func newExecRunnerFromConfig(cfg *config.Config) *ExecRunner {
+	if cfg == nil {
+		return NewExecRunner(config.ExecConfig{})
+	}
+	return NewExecRunner(cfg.Exec)
 }
 
 // Build resolves a named env from cfg.Envs into a deterministic map[string]string
@@ -218,6 +240,12 @@ func (b *EnvsBuilder) Build(ctx context.Context, envName string) (map[string]str
 
 // BuildDetailed resolves a named env and also returns secret-free metadata for inspection.
 func (b *EnvsBuilder) BuildDetailed(ctx context.Context, envName string) (*EnvBuildResult, error) {
+	session := NewTemplateSession(ctx, b.execRunner, false, b.auditLogger)
+	return b.BuildDetailedWithSession(session, envName)
+}
+
+// BuildDetailedWithSession resolves a named env using an existing per-resolution TemplateSession.
+func (b *EnvsBuilder) BuildDetailedWithSession(session *TemplateSession, envName string) (*EnvBuildResult, error) {
 	if b.cfg == nil || b.cfg.Envs == nil {
 		return nil, fmt.Errorf("env %q is not defined", envName)
 	}
@@ -225,8 +253,11 @@ func (b *EnvsBuilder) BuildDetailed(ctx context.Context, envName string) (*EnvBu
 	if !ok {
 		return nil, fmt.Errorf("env %q is not defined", envName)
 	}
+	if session == nil {
+		session = NewTemplateSession(context.Background(), b.execRunner, false, b.auditLogger)
+	}
 
-	entries, summaries, err := resolveSources(ctx, sources, utils.KeyFormatEnv, b.fetcher, b.rules)
+	entries, summaries, err := resolveSourcesWithSession(session, sources, utils.KeyFormatEnv, b.fetcher, b.rules)
 	if err != nil {
 		return nil, fmt.Errorf("env %q: %w", envName, err)
 	}
@@ -237,18 +268,22 @@ func (b *EnvsBuilder) BuildDetailed(ctx context.Context, envName string) (*EnvBu
 	}
 
 	return &EnvBuildResult{
-		Env:     flat,
-		Sources: summaries,
+		Env:         flat,
+		Sources:     summaries,
+		Warnings:    session.Warnings(),
+		MaskSecrets: session.Secrets(),
 	}, nil
 }
 
 // TemplatesRenderer renders named `templates:` configurations using drivers
 // "template", "json", "yaml", and "dotenv".
 type TemplatesRenderer struct {
-	cfg     *config.Config
-	fetcher VaultEntryFetcher
-	rules   *RuleEngine
-	envs    *EnvsBuilder
+	cfg         *config.Config
+	fetcher     VaultEntryFetcher
+	rules       *RuleEngine
+	envs        *EnvsBuilder
+	execRunner  *ExecRunner
+	auditLogger *audit.Logger
 }
 
 // NewTemplatesRenderer constructs a TemplatesRenderer backed by ProviderManager, RuleEngine, and EnvsBuilder.
@@ -261,10 +296,11 @@ func NewTemplatesRenderer(cfg *config.Config, pm *ProviderManager, rules *RuleEn
 		envs = NewEnvsBuilderWithFetcher(cfg, fetcher, rules)
 	}
 	return &TemplatesRenderer{
-		cfg:     cfg,
-		fetcher: fetcher,
-		rules:   rules,
-		envs:    envs,
+		cfg:        cfg,
+		fetcher:    fetcher,
+		rules:      rules,
+		envs:       envs,
+		execRunner: newExecRunnerFromConfig(cfg),
 	}
 }
 
@@ -277,10 +313,11 @@ func NewTemplatesRendererWithFetcher(cfg *config.Config, fetcher VaultEntryFetch
 		envs = NewEnvsBuilderWithFetcher(cfg, fetcher, rules)
 	}
 	return &TemplatesRenderer{
-		cfg:     cfg,
-		fetcher: fetcher,
-		rules:   rules,
-		envs:    envs,
+		cfg:        cfg,
+		fetcher:    fetcher,
+		rules:      rules,
+		envs:       envs,
+		execRunner: newExecRunnerFromConfig(cfg),
 	}
 }
 
@@ -295,12 +332,21 @@ func (r *TemplatesRenderer) Render(ctx context.Context, templateName string) (st
 
 // RenderDetailed executes a named template generator and returns rendered output plus secret-free metadata.
 func (r *TemplatesRenderer) RenderDetailed(ctx context.Context, templateName string) (*TemplateRenderResult, error) {
+	session := NewTemplateSession(ctx, r.execRunner, false, r.auditLogger)
+	return r.RenderDetailedWithSession(session, templateName)
+}
+
+// RenderDetailedWithSession executes a named template generator using an existing per-resolution TemplateSession.
+func (r *TemplatesRenderer) RenderDetailedWithSession(session *TemplateSession, templateName string) (*TemplateRenderResult, error) {
 	if r.cfg == nil || r.cfg.Templates == nil {
 		return nil, fmt.Errorf("template %q is not defined", templateName)
 	}
 	tCfg, ok := r.cfg.Templates[templateName]
 	if !ok {
 		return nil, fmt.Errorf("template %q is not defined", templateName)
+	}
+	if session == nil {
+		session = NewTemplateSession(context.Background(), r.execRunner, false, r.auditLogger)
 	}
 
 	driver := tCfg.EffectiveDriver()
@@ -309,7 +355,7 @@ func (r *TemplatesRenderer) RenderDetailed(ctx context.Context, templateName str
 		defaultKF = utils.KeyFormatEnv
 	}
 
-	entries, summaries, err := resolveSources(ctx, tCfg.Vaults, defaultKF, r.fetcher, r.rules)
+	entries, summaries, err := resolveSourcesWithSession(session, tCfg.Vaults, defaultKF, r.fetcher, r.rules)
 	if err != nil {
 		return nil, fmt.Errorf("template %q: %w", templateName, err)
 	}
@@ -329,7 +375,7 @@ func (r *TemplatesRenderer) RenderDetailed(ctx context.Context, templateName str
 		if tmplContent == "" {
 			return nil, fmt.Errorf("template %q: template content is empty", templateName)
 		}
-		t, parseErr := texttemplate.New(templateName).Funcs(ruleTemplateFuncs()).Option("missingkey=error").Parse(tmplContent)
+		t, parseErr := texttemplate.New(templateName).Funcs(session.Funcs(true, "template")).Option("missingkey=error").Parse(tmplContent)
 		if parseErr != nil {
 			return nil, fmt.Errorf("template %q: parse error: %w", templateName, parseErr)
 		}
@@ -369,7 +415,7 @@ func (r *TemplatesRenderer) RenderDetailed(ctx context.Context, templateName str
 	case "dotenv":
 		flat := make(map[string]string)
 		if tCfg.FromEnv != "" {
-			envRes, envErr := r.envs.BuildDetailed(ctx, tCfg.FromEnv)
+			envRes, envErr := r.envs.BuildDetailedWithSession(session, tCfg.FromEnv)
 			if envErr != nil {
 				return nil, fmt.Errorf("template %q: from_env %q: %w", templateName, tCfg.FromEnv, envErr)
 			}
@@ -393,15 +439,28 @@ func (r *TemplatesRenderer) RenderDetailed(ctx context.Context, templateName str
 	}
 
 	return &TemplateRenderResult{
-		Driver:  driver,
-		Content: content,
-		Entries: entries,
-		Sources: summaries,
+		Driver:      driver,
+		Content:     content,
+		Entries:     entries,
+		Sources:     summaries,
+		Warnings:    session.Warnings(),
+		MaskSecrets: session.Secrets(),
 	}, nil
 }
 
 func resolveSources(
 	ctx context.Context,
+	sources []config.VaultSourceConfig,
+	defaultKeyFormat string,
+	fetcher VaultEntryFetcher,
+	rules *RuleEngine,
+) ([]map[string]string, []MatchedEntrySummary, error) {
+	session := NewTemplateSession(ctx, nil, false, nil)
+	return resolveSourcesWithSession(session, sources, defaultKeyFormat, fetcher, rules)
+}
+
+func resolveSourcesWithSession(
+	session *TemplateSession,
 	sources []config.VaultSourceConfig,
 	defaultKeyFormat string,
 	fetcher VaultEntryFetcher,
@@ -413,6 +472,7 @@ func resolveSources(
 	if rules == nil {
 		rules = NewRuleEngine()
 	}
+	ctx := session.Context()
 
 	entriesOut := make([]map[string]string, 0)
 	summaries := make([]MatchedEntrySummary, 0)
@@ -447,7 +507,7 @@ func resolveSources(
 		})
 
 		for _, entry := range matched {
-			transformed, traces, applyErr := rules.ApplyWithTrace(entry.Raw, src.Rules, defaultKeyFormat)
+			transformed, traces, applyErr := rules.ApplyWithTraceWithSession(session, entry.Raw, src.Rules, defaultKeyFormat)
 			if applyErr != nil {
 				return nil, nil, fmt.Errorf("source #%d (vault %q, entry %q): %w", idx+1, src.Vault, entry.Path, applyErr)
 			}

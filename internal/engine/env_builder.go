@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/warpcode/cloakenv/internal/audit"
 	"github.com/warpcode/cloakenv/internal/config"
 )
 
@@ -19,15 +20,22 @@ type EnvBuilder struct {
 	envsBuilder       *EnvsBuilder
 	templatesRenderer *TemplatesRenderer
 	ruleEngine        *RuleEngine
+	execRunner        *ExecRunner
+	auditLogger       *audit.Logger
 }
 
 // NewEnvBuilder creates a new EnvBuilder wired to declarative pipeline components.
 func NewEnvBuilder(cfg *config.Config, eb *EnvsBuilder, tr *TemplatesRenderer, re *RuleEngine) *EnvBuilder {
+	var execCfg config.ExecConfig
+	if cfg != nil {
+		execCfg = cfg.Exec
+	}
 	return &EnvBuilder{
 		config:            cfg,
 		envsBuilder:       eb,
 		templatesRenderer: tr,
 		ruleEngine:        re,
+		execRunner:        NewExecRunner(execCfg),
 	}
 }
 
@@ -78,6 +86,11 @@ func formatEnvMap(envMap map[string]string) []string {
 // into a flat map[string]string where later items override earlier items and inline template
 // values can reference previously resolved variables.
 func (eb *EnvBuilder) resolveAutoloadEnvs(ctx context.Context, items []config.AutoloadEnvItem) (map[string]string, error) {
+	session := NewTemplateSession(ctx, eb.execRunner, false, eb.auditLogger)
+	return eb.resolveAutoloadEnvsWithSession(session, items)
+}
+
+func (eb *EnvBuilder) resolveAutoloadEnvsWithSession(session *TemplateSession, items []config.AutoloadEnvItem) (map[string]string, error) {
 	resolved := make(map[string]string)
 	if len(items) == 0 {
 		return resolved, nil
@@ -91,11 +104,11 @@ func (eb *EnvBuilder) resolveAutoloadEnvs(ctx context.Context, items []config.Au
 			if eb.envsBuilder == nil {
 				return nil, fmt.Errorf("autoload env #%d (%q): envs builder is not configured", idx+1, item.Name)
 			}
-			built, err := eb.envsBuilder.Build(ctx, item.Name)
+			res, err := eb.envsBuilder.BuildDetailedWithSession(session, item.Name)
 			if err != nil {
 				return nil, fmt.Errorf("autoload env #%d (%q): %w", idx+1, item.Name, err)
 			}
-			maps.Copy(resolved, built)
+			maps.Copy(resolved, res.Env)
 			continue
 		}
 		if len(item.Inline) > 0 {
@@ -116,7 +129,7 @@ func (eb *EnvBuilder) resolveAutoloadEnvs(ctx context.Context, items []config.Au
 				val := rawVal
 				if strings.Contains(rawVal, "{{") {
 					var err error
-					val, err = re.evalTemplate(fmt.Sprintf("autoload.env.%s", k), rawVal, tmplCtx)
+					val, err = re.evalTemplateWithSession(session, fmt.Sprintf("autoload.env.%s", k), rawVal, tmplCtx)
 					if err != nil {
 						return nil, fmt.Errorf("autoload env #%d key %q: %w", idx+1, k, err)
 					}
@@ -147,6 +160,11 @@ type RenderedTemplateDelivery struct {
 const redactedPathPlaceholder = "<REDACTED>"
 
 func (eb *EnvBuilder) resolveAutoloadTemplates(ctx context.Context, templates []config.AutoloadTemplateConfig, resolvedEnvs map[string]string, redactedPreview bool) ([]RenderedTemplateDelivery, error) {
+	session := NewTemplateSession(ctx, eb.execRunner, redactedPreview, eb.auditLogger)
+	return eb.resolveAutoloadTemplatesWithSession(session, templates, resolvedEnvs, redactedPreview)
+}
+
+func (eb *EnvBuilder) resolveAutoloadTemplatesWithSession(session *TemplateSession, templates []config.AutoloadTemplateConfig, resolvedEnvs map[string]string, redactedPreview bool) ([]RenderedTemplateDelivery, error) {
 	if len(templates) == 0 {
 		return nil, nil
 	}
@@ -168,13 +186,13 @@ func (eb *EnvBuilder) resolveAutoloadTemplates(ctx context.Context, templates []
 
 	out := make([]RenderedTemplateDelivery, 0, len(templates))
 	for idx, tpl := range templates {
-		res, err := eb.templatesRenderer.RenderDetailed(ctx, tpl.Template)
+		res, err := eb.templatesRenderer.RenderDetailedWithSession(session, tpl.Template)
 		if err != nil {
 			return nil, fmt.Errorf("autoload template #%d (%q): %w", idx+1, tpl.Template, err)
 		}
 		resolvedPath := tpl.Path
 		if resolvedPath != "" && strings.Contains(resolvedPath, "{{") {
-			resolvedPath, err = re.evalTemplate(fmt.Sprintf("autoload.template.%s.path", tpl.Template), resolvedPath, envCtx)
+			resolvedPath, err = re.evalTemplateWithSession(session, fmt.Sprintf("autoload.template.%s.path", tpl.Template), resolvedPath, envCtx)
 			if err != nil {
 				return nil, fmt.Errorf("autoload template #%d (%q) path evaluation failed: %w", idx+1, tpl.Template, err)
 			}
@@ -217,6 +235,7 @@ type CommandEnvDetails struct {
 	Templates         []config.AutoloadTemplateConfig
 	RenderedTemplates []RenderedTemplateDelivery
 	MaskSecrets       []string
+	Warnings          []string
 }
 
 // BuildEnvForCommandDetails constructs the full environment block, evaluates autoload rules,
@@ -229,12 +248,14 @@ func (eb *EnvBuilder) BuildEnvForCommandDetails(ctx context.Context, cfg EnvConf
 	}
 	currentCmdArgs := autoEval.Command
 
-	autoEnvs, err := eb.resolveAutoloadEnvs(ctx, autoEval.Envs)
+	session := NewTemplateSession(ctx, eb.execRunner, cfg.RedactedPreview, eb.auditLogger)
+
+	autoEnvs, err := eb.resolveAutoloadEnvsWithSession(session, autoEval.Envs)
 	if err != nil {
 		return nil, err
 	}
 
-	renderedTemplates, err := eb.resolveAutoloadTemplates(ctx, autoEval.Templates, autoEnvs, cfg.RedactedPreview)
+	renderedTemplates, err := eb.resolveAutoloadTemplatesWithSession(session, autoEval.Templates, autoEnvs, cfg.RedactedPreview)
 	if err != nil {
 		return nil, err
 	}
@@ -252,7 +273,7 @@ func (eb *EnvBuilder) BuildEnvForCommandDetails(ctx context.Context, cfg EnvConf
 	for k, v := range autoEnvs {
 		finalEnv[k] = v
 		injectedKeysSet[k] = true
-		if v != "" {
+		if v != "" && (!cfg.RedactedPreview || !strings.Contains(v, ExecPreviewSentinel)) {
 			maskSecrets = append(maskSecrets, v)
 		}
 	}
@@ -265,8 +286,14 @@ func (eb *EnvBuilder) BuildEnvForCommandDetails(ctx context.Context, cfg EnvConf
 		if rt.EnvPathVar != "" {
 			injectedKeysSet[rt.EnvPathVar] = true
 		}
-		maskSecrets = append(maskSecrets, rt.Secrets...)
+		for _, sec := range rt.Secrets {
+			if sec != "" && (!cfg.RedactedPreview || !strings.Contains(sec, ExecPreviewSentinel)) {
+				maskSecrets = append(maskSecrets, sec)
+			}
+		}
 	}
+
+	maskSecrets = append(maskSecrets, session.Secrets()...)
 
 	injectedKeys := make([]string, 0, len(injectedKeysSet))
 	for k := range injectedKeysSet {
@@ -290,6 +317,7 @@ func (eb *EnvBuilder) BuildEnvForCommandDetails(ctx context.Context, cfg EnvConf
 		Templates:         autoEval.Templates,
 		RenderedTemplates: renderedTemplates,
 		MaskSecrets:       maskSecrets,
+		Warnings:          session.Warnings(),
 	}, nil
 }
 

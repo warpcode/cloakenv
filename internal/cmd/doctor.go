@@ -237,7 +237,75 @@ func DoctorCmd(args []string, cfg *config.Config, stdout, stderr io.Writer) int 
 		}
 	}
 
-	// 4. Stale ephemeral template files
+	// 4. Exec Policy (non-executing allowlist resolution)
+	fmt.Fprintln(stdout, "\nExec Policy:")
+	if !cfg.Exec.Enabled {
+		fmt.Fprintln(stdout, "  [INFO] Disabled (exec.enabled is false)")
+	} else {
+		if len(cfg.Exec.Allow) == 0 {
+			fmt.Fprintln(stdout, "  [ERROR] exec.enabled is true but exec.allow is empty")
+			hasErrors = true
+		}
+		if cfg.Exec.Cwd != "" {
+			if info, statErr := os.Stat(cfg.Exec.Cwd); statErr != nil {
+				fmt.Fprintf(stdout, "  [ERROR] exec.cwd %q is not accessible: %v\n", cfg.Exec.Cwd, statErr)
+				hasErrors = true
+			} else if !info.IsDir() {
+				fmt.Fprintf(stdout, "  [ERROR] exec.cwd %q is not a directory\n", cfg.Exec.Cwd)
+				hasErrors = true
+			} else {
+				fmt.Fprintf(stdout, "  [OK] exec.cwd %q is an accessible directory\n", cfg.Exec.Cwd)
+			}
+		}
+		allowSet := make(map[string]bool, len(cfg.Exec.Allow))
+		for _, allowEntry := range cfg.Exec.Allow {
+			allowSet[allowEntry] = true
+			trimmed := strings.TrimSpace(allowEntry)
+			if trimmed == "" || allowEntry != trimmed || strings.ContainsRune(trimmed, 0) || strings.ContainsAny(trimmed, "\r\n") || strings.ContainsAny(trimmed, "*?[") || trimmed == "." || trimmed == ".." {
+				fmt.Fprintf(stdout, "  [ERROR] %q is not a valid bare name or absolute path (allowlisted=true)\n", allowEntry)
+				hasErrors = true
+				continue
+			}
+			isAbs := filepath.IsAbs(trimmed)
+			hasSep := strings.ContainsRune(trimmed, '/') || strings.ContainsRune(trimmed, filepath.Separator)
+			if !isAbs && hasSep {
+				fmt.Fprintf(stdout, "  [ERROR] %q is a relative path and is blocked (allowlisted=true)\n", allowEntry)
+				hasErrors = true
+				continue
+			}
+			resolved, lookErr := exec.LookPath(trimmed)
+			if lookErr != nil {
+				if errors.Is(lookErr, exec.ErrDot) {
+					fmt.Fprintf(stdout, "  [ERROR] %q resolves via current directory (exec.ErrDot) (allowlisted=true, blocked)\n", allowEntry)
+					hasErrors = true
+				} else {
+					fmt.Fprintf(stdout, "  [WARN] %q not found in PATH (allowlisted=true): %v\n", allowEntry, lookErr)
+					hasWarnings = true
+				}
+				continue
+			}
+			absPath, absErr := filepath.Abs(resolved)
+			if absErr != nil {
+				absPath = resolved
+			}
+			fmt.Fprintf(stdout, "  [OK] %q -> %s (allowlisted=true)\n", allowEntry, absPath)
+		}
+		if len(cfg.Exec.AllowArgs) > 0 {
+			argKeys := make([]string, 0, len(cfg.Exec.AllowArgs))
+			for k := range cfg.Exec.AllowArgs {
+				argKeys = append(argKeys, k)
+			}
+			slices.Sort(argKeys)
+			for _, k := range argKeys {
+				if !allowSet[k] {
+					fmt.Fprintf(stdout, "  [ERROR] allow_args key %q is not allowlisted (allowlisted=false)\n", k)
+					hasErrors = true
+				}
+			}
+		}
+	}
+
+	// 5. Stale ephemeral template files
 	fmt.Fprintln(stdout, "\nEphemeral Files:")
 	staleFiles := findStaleEphemeralFiles()
 	if len(staleFiles) == 0 {

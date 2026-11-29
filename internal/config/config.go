@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	goyaml "gopkg.in/yaml.v3"
 
@@ -122,6 +123,7 @@ type Config struct {
 	Cache      CacheConfig                    `yaml:"cache"`
 	Keyring    KeyringConfig                  `yaml:"keyring"`
 	Audit      AuditConfig                    `yaml:"audit,omitempty"`
+	Exec       ExecConfig                     `yaml:"exec,omitempty"`
 	Envs       map[string][]VaultSourceConfig `yaml:"envs,omitempty"`
 	Templates  map[string]TemplateConfig      `yaml:"templates,omitempty"`
 	Vaults     map[string]VaultConfig         `yaml:"vaults"`
@@ -319,6 +321,54 @@ type AuditConfig struct {
 	Format  string `yaml:"format"`
 }
 
+const (
+	// DefaultExecTimeout is the default maximum execution time per `exec` call.
+	DefaultExecTimeout = 5 * time.Second
+	// MaxExecTimeout is the hard upper limit for `exec.timeout`.
+	MaxExecTimeout = 60 * time.Second
+	// DefaultExecMaxOutputBytes is the default stdout cap (1 MiB) per `exec` call.
+	DefaultExecMaxOutputBytes = 1 << 20
+	// MaxExecMaxOutputBytes is the hard upper limit (16 MiB) for `exec.max_output_bytes`.
+	MaxExecMaxOutputBytes = 16 << 20
+)
+
+// ExecConfig configures the opt-in, allowlisted `exec` template function.
+type ExecConfig struct {
+	Enabled        bool                  `yaml:"enabled"`
+	Timeout        string                `yaml:"timeout,omitempty"`
+	MaxOutputBytes *int                  `yaml:"max_output_bytes,omitempty"`
+	InheritEnv     bool                  `yaml:"inherit_env"`
+	Cwd            string                `yaml:"cwd,omitempty"`
+	Env            map[string]string     `yaml:"env,omitempty"`
+	Allow          []string              `yaml:"allow,omitempty"`
+	MaskOutput     *bool                 `yaml:"mask_output,omitempty"`
+	AllowArgs      map[string][][]string `yaml:"allow_args,omitempty"`
+}
+
+// EffectiveTimeout returns the configured timeout duration, or DefaultExecTimeout when omitted.
+func (e ExecConfig) EffectiveTimeout() (time.Duration, error) {
+	if strings.TrimSpace(e.Timeout) == "" {
+		return DefaultExecTimeout, nil
+	}
+	return time.ParseDuration(strings.TrimSpace(e.Timeout))
+}
+
+// EffectiveMaxOutputBytes returns the configured stdout byte limit, or DefaultExecMaxOutputBytes when omitted.
+func (e ExecConfig) EffectiveMaxOutputBytes() int {
+	if e.MaxOutputBytes == nil {
+		return DefaultExecMaxOutputBytes
+	}
+	return *e.MaxOutputBytes
+}
+
+// EffectiveMaskOutput reports whether exec stdout should be added to the session masking trie (default true).
+func (e ExecConfig) EffectiveMaskOutput() bool {
+	if e.MaskOutput == nil {
+		return true
+	}
+	return *e.MaskOutput
+}
+
 // DefaultAuditLogPath returns the default path for the audit log.
 func DefaultAuditLogPath() (string, error) {
 	home, err := userHomeDir()
@@ -446,6 +496,21 @@ func load(path string, resolveTemplates bool) (*Config, error) {
 			logPath = filepath.Join(baseDir, logPath)
 		}
 		cfg.Audit.LogPath = filepath.Clean(logPath)
+	}
+	if cfg.Exec.Cwd != "" {
+		cwd := cfg.Exec.Cwd
+		if cwd == "~" {
+			if home, homeErr := userHomeDir(); homeErr == nil {
+				cwd = home
+			}
+		} else {
+			cwd = expandHome(cwd)
+		}
+		if !filepath.IsAbs(cwd) && cfg.ConfigPath != "" {
+			baseDir := filepath.Dir(cfg.ConfigPath)
+			cwd = filepath.Join(baseDir, cwd)
+		}
+		cfg.Exec.Cwd = filepath.Clean(cwd)
 	}
 
 	// Expand ~ and anchor relative paths to config directory in all vault paths

@@ -65,7 +65,7 @@ envs:
 
 ## 3. Migrating Legacy Template Functions & `${...}` Syntax
 
-- `${scheme://entry:attr}` interpolation and `get`, `tryGet`, `entry`, `search`, `include`, `includeFile`, `exec` template functions are permanently removed.
+- `${scheme://entry:attr}` interpolation and `get`, `tryGet`, `entry`, `search`, `include`, `includeFile` template functions are permanently removed (external CLI execution uses the opt-in, allowlisted `exec` template function configured under `exec:`).
 - Instead, fetch entries via `templates.<name>.vaults[]` (with `query:` and `rules:`) and iterate `.entries` inside Go `text/template`:
 
 ```yaml

@@ -1000,3 +1000,175 @@ func TestValidateAutoloadTemplateReviewFixes(t *testing.T) {
 		})
 	}
 }
+
+func TestValidate_ExecPolicyAndContexts(t *testing.T) {
+	tempDir := t.TempDir()
+	workDir := filepath.Join(tempDir, "cwd")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	notADir := filepath.Join(tempDir, "not_a_dir.txt")
+	if err := os.WriteFile(notADir, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	helperBin := filepath.Join(tempDir, "my-helper")
+	if err := os.WriteFile(helperBin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("valid exec config passes strict validation", func(t *testing.T) {
+		yamlCfg := "exec:\n  enabled: true\n  timeout: 10s\n  max_output_bytes: 2048\n  inherit_env: false\n  cwd: " + filepath.ToSlash(workDir) + "\n  env:\n    CUSTOM_VAR: ok\n  allow:\n    - " + filepath.ToSlash(helperBin) + "\n  mask_output: false\n  allow_args:\n    " + filepath.ToSlash(helperBin) + ":\n      - [\"auth\", \"token\"]\nenvs:\n  app:\n    - vault: env\n      rules:\n        - type: set\n          values:\n            TOK: '{{ exec \"" + filepath.ToSlash(helperBin) + "\" \"auth\" \"token\" }}'\ntemplates:\n  tpl:\n    driver: template\n    template: '{{ exec (list \"" + filepath.ToSlash(helperBin) + "\" \"auth\" \"token\") }}'\nautoload:\n  - match: app\n    envs:\n      - INLINE_TOK: '{{ exec \"" + filepath.ToSlash(helperBin) + "\" \"auth\" \"token\" }}'\n    templates:\n      - template: tpl\n        path: '/tmp/{{ exec \"" + filepath.ToSlash(helperBin) + "\" \"auth\" \"token\" }}.cfg'\n"
+		p := filepath.Join(tempDir, "valid_exec.yaml")
+		if err := os.WriteFile(p, []byte(yamlCfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		res, err := Validate(p, true)
+		if err != nil {
+			t.Fatalf("Validate failed: %v", err)
+		}
+		if !res.IsValid() || len(res.Warnings) != 0 {
+			t.Fatalf("expected valid exec config with 0 warnings, got errors=%v warnings=%v", res.Errors, res.Warnings)
+		}
+	})
+
+	cases := []struct {
+		name    string
+		yaml    string
+		wantErr string
+	}{
+		{
+			name:    "non-bool enabled rejected",
+			yaml:    "exec:\n  enabled: \"yes\"\n",
+			wantErr: "exec.enabled: must be a boolean",
+		},
+		{
+			name:    "unknown exec field rejected in strict mode",
+			yaml:    "exec:\n  enabled: false\n  bogus_field: true\n",
+			wantErr: "schema validation error",
+		},
+		{
+			name:    "empty allow when enabled rejected",
+			yaml:    "exec:\n  enabled: true\n",
+			wantErr: "exec.allow: must be non-empty when exec is enabled",
+		},
+		{
+			name:    "zero timeout rejected",
+			yaml:    "exec:\n  enabled: false\n  timeout: 0s\n",
+			wantErr: "exec.timeout: must be greater than zero",
+		},
+		{
+			name:    "timeout over 60s rejected",
+			yaml:    "exec:\n  enabled: false\n  timeout: 61s\n",
+			wantErr: "exceeds maximum",
+		},
+		{
+			name:    "invalid timeout rejected",
+			yaml:    "exec:\n  enabled: false\n  timeout: nope\n",
+			wantErr: "exec.timeout: invalid duration",
+		},
+		{
+			name:    "zero max_output_bytes rejected",
+			yaml:    "exec:\n  enabled: false\n  max_output_bytes: 0\n",
+			wantErr: "exec.max_output_bytes: must be greater than zero",
+		},
+		{
+			name:    "max_output_bytes over 16MiB rejected",
+			yaml:    "exec:\n  enabled: false\n  max_output_bytes: 16777217\n",
+			wantErr: "exceeds maximum",
+		},
+		{
+			name:    "glob in allow rejected",
+			yaml:    "exec:\n  enabled: true\n  allow: [\"/usr/bin/*\"]\n",
+			wantErr: "globs are not allowed",
+		},
+		{
+			name:    "relative path in allow rejected",
+			yaml:    "exec:\n  enabled: true\n  allow: [\"./gh\"]\n",
+			wantErr: "relative path",
+		},
+		{
+			name:    "allow_args key missing from allow rejected",
+			yaml:    "exec:\n  enabled: true\n  allow: [\"" + filepath.ToSlash(helperBin) + "\"]\n  allow_args:\n    other:\n      - [\"read\"]\n",
+			wantErr: "is not present in exec.allow",
+		},
+		{
+			name:    "empty prefix in allow_args rejected",
+			yaml:    "exec:\n  enabled: true\n  allow: [\"" + filepath.ToSlash(helperBin) + "\"]\n  allow_args:\n    " + filepath.ToSlash(helperBin) + ":\n      - []\n",
+			wantErr: "prefix must be non-empty",
+		},
+		{
+			name:    "invalid env key rejected",
+			yaml:    "exec:\n  enabled: false\n  env:\n    \"BAD=KEY\": val\n",
+			wantErr: "invalid environment variable name",
+		},
+		{
+			name:    "non-existent cwd rejected",
+			yaml:    "exec:\n  enabled: false\n  cwd: /path/does/not/exist/exec_cwd\n",
+			wantErr: "exec.cwd:",
+		},
+		{
+			name:    "file as cwd rejected",
+			yaml:    "exec:\n  enabled: false\n  cwd: " + filepath.ToSlash(notADir) + "\n",
+			wantErr: "not a directory",
+		},
+		{
+			name:    "exec in query rejected",
+			yaml:    "envs:\n  e:\n    - vault: env\n      query: '{{ eq (exec \"id\") \"0\" }}'\n",
+			wantErr: "exec is not allowed in query context",
+		},
+		{
+			name:    "exec in pass rule rejected",
+			yaml:    "envs:\n  e:\n    - vault: env\n      rules:\n        - type: pass\n          include: ['{{ exec \"id\" }}']\n",
+			wantErr: "exec is not allowed in pass rule context",
+		},
+		{
+			name:    "exec in match key rejected",
+			yaml:    "envs:\n  e:\n    - vault: env\n      rules:\n        - type: match\n          match: \"^A$\"\n          key: '{{ exec \"id\" }}'\n",
+			wantErr: "exec is not allowed in match key context",
+		},
+		{
+			name:    "exec in match value rejected",
+			yaml:    "envs:\n  e:\n    - vault: env\n      rules:\n        - type: match\n          match: \"^A$\"\n          key: \"A\"\n          value: '{{ exec \"id\" }}'\n",
+			wantErr: "exec is not allowed in match value context",
+		},
+		{
+			name:    "exec in set key rejected",
+			yaml:    "envs:\n  e:\n    - vault: env\n      rules:\n        - type: set\n          values:\n            '{{ exec \"id\" }}': \"val\"\n",
+			wantErr: "exec is not allowed in set key context",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(tempDir, "exec_"+strings.ReplaceAll(tc.name, " ", "_")+".yaml")
+			if err := os.WriteFile(p, []byte(tc.yaml), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			res, err := Validate(p, true)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			joined := strings.Join(res.Errors, "\n")
+			if !strings.Contains(joined, tc.wantErr) {
+				t.Errorf("expected error containing %q, got errors:\n%s", tc.wantErr, joined)
+			}
+		})
+	}
+
+	t.Run("missing binary in allow produces warning and fails strict doctor", func(t *testing.T) {
+		p := filepath.Join(tempDir, "missing_bin.yaml")
+		if err := os.WriteFile(p, []byte("exec:\n  enabled: true\n  allow: [\"definitely-missing-binary-xyz\"]\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		res, err := Validate(p, true)
+		if err != nil {
+			t.Fatalf("Validate failed: %v", err)
+		}
+		if !res.IsValid() {
+			t.Fatalf("expected warning (not error) for missing binary, got errors: %v", res.Errors)
+		}
+		if !strings.Contains(strings.Join(res.Warnings, "\n"), "definitely-missing-binary-xyz") {
+			t.Fatalf("expected warning for missing binary, got: %v", res.Warnings)
+		}
+	})
+}

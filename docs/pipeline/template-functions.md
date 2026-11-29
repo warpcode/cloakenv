@@ -1,9 +1,9 @@
 # Pure Go Template Functions Reference
 
-All template expressions in `query:`, `rules:`, `templates:`, and `autoload:` execute via Go's standard library `text/template` with `.Option("missingkey=error")` and a curated `FuncMap` of pure, side-effect-free functions.
+All template expressions in `query:`, `rules:`, `templates:`, and `autoload:` execute via Go's standard library `text/template` with `.Option("missingkey=error")` and a curated `FuncMap`.
 
 > [!IMPORTANT]
-> Legacy impure template functions (`get`, `tryGet`, `entry`, `search`, `include`, `includeFile`, `exec`) and `${...}` interpolation are permanently removed. Templates cannot read arbitrary files, spawn subprocesses, or perform ad-hoc vault lookups.
+> Retired impure template functions (`get`, `tryGet`, `entry`, `search`, `include`, `includeFile`) and `${...}` interpolation are permanently removed. External command execution is exclusively available through the opt-in, allowlisted [`exec`](../../README.md#external-command-execution-exec) function in allowed contexts (`templates:`, `set` values, and `autoload` inline env/`path:` templates) and is rejected in `query:`, `pass`, `match` key/value, and `set` key contexts.
 
 ---
 
@@ -51,3 +51,12 @@ All template expressions in `query:`, `rules:`, `templates:`, and `autoload:` ex
 | `keys` | `keys <map>` | Returns sorted `[]string` of keys from `map[string]any` or `map[string]string`. |
 | `values` | `values <map>` | Returns `[]any` of values ordered by sorted keys. |
 | `join` | `join <sep> <slice>` | Joins a `[]string` or `[]any` with `<sep>`.<br>`{{ join "," .tags }}` |
+| `list` | `list <items...>` | Constructs a `[]any` slice from its arguments.<br>`{{ exec (list "gh" "auth" "token") }}` |
+
+---
+
+## External Command Execution
+
+| Function | Signature | Description & Example |
+|---|---|---|
+| `exec` | `exec <exe> [args...]` / `exec <slice>` | Executes an allowlisted binary directly with an argv slice (no shell) when `exec.enabled: true`, returning trimmed stdout (`\r\n`/`\n` stripped). Preview modes (`inspect`, `run --dry-run`) return `<REDACTED:exec>` without executing.<br>`{{ exec "gh" "auth" "token" }}` |

@@ -72,8 +72,11 @@ func NewOrchestrator(cfg *config.Config) (*Orchestrator, error) {
 	fetcher := &providerManagerEntryFetcher{pm: pm, auditLogger: auditLogger}
 	ruleEngine := NewRuleEngine()
 	envsBuilder := NewEnvsBuilderWithFetcher(cfg, fetcher, ruleEngine)
+	envsBuilder.auditLogger = auditLogger
 	templatesRenderer := NewTemplatesRendererWithFetcher(cfg, fetcher, ruleEngine, envsBuilder)
+	templatesRenderer.auditLogger = auditLogger
 	envBuilder := NewEnvBuilder(cfg, envsBuilder, templatesRenderer, ruleEngine)
+	envBuilder.auditLogger = auditLogger
 
 	return &Orchestrator{
 		config:            cfg,
@@ -222,4 +225,13 @@ func (o *Orchestrator) TemplatesRenderer() *TemplatesRenderer {
 		return nil
 	}
 	return o.templatesRenderer
+}
+
+// NewTemplateSession constructs a per-resolution TemplateSession bound to the
+// orchestrator's exec policy and audit logger.
+func (o *Orchestrator) NewTemplateSession(ctx context.Context, preview bool) *TemplateSession {
+	if o == nil {
+		return NewTemplateSession(ctx, nil, preview, nil)
+	}
+	return NewTemplateSession(ctx, newExecRunnerFromConfig(o.config), preview, o.auditLogger)
 }

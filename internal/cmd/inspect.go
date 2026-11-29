@@ -27,10 +27,11 @@ type InspectSourceReport struct {
 
 // InspectEnvReport is the strictly redacted output of `cloakenv inspect env <name>`.
 type InspectEnvReport struct {
-	Kind    string                `json:"kind" yaml:"kind"`
-	Name    string                `json:"name" yaml:"name"`
-	Sources []InspectSourceReport `json:"sources" yaml:"sources"`
-	Env     map[string]string     `json:"env" yaml:"env"`
+	Kind     string                `json:"kind" yaml:"kind"`
+	Name     string                `json:"name" yaml:"name"`
+	Sources  []InspectSourceReport `json:"sources" yaml:"sources"`
+	Env      map[string]string     `json:"env" yaml:"env"`
+	Warnings []string              `json:"warnings,omitempty" yaml:"warnings,omitempty"`
 }
 
 // InspectTemplateReport is the strictly redacted output of `cloakenv inspect template <name>`.
@@ -41,6 +42,7 @@ type InspectTemplateReport struct {
 	ContentBytes int                   `json:"content_bytes" yaml:"content_bytes"`
 	Sources      []InspectSourceReport `json:"sources" yaml:"sources"`
 	Entries      []map[string]string   `json:"entries" yaml:"entries"`
+	Warnings     []string              `json:"warnings,omitempty" yaml:"warnings,omitempty"`
 }
 
 // InspectTemplateDeliveryReport captures template delivery metadata without plaintext content.
@@ -61,6 +63,7 @@ type InspectRunReport struct {
 	Command   []string                        `json:"command" yaml:"command"`
 	Env       map[string]string               `json:"env" yaml:"env"`
 	Templates []InspectTemplateDeliveryReport `json:"templates" yaml:"templates"`
+	Warnings  []string                        `json:"warnings,omitempty" yaml:"warnings,omitempty"`
 }
 
 // InspectOverviewReport summarizes configured vaults, envs, templates, and autoload match patterns.
@@ -194,7 +197,8 @@ func Inspect(args []string, cfg *config.Config, stdout, stderr io.Writer) int {
 }
 
 func runInspectEnv(ctx context.Context, orch *engine.Orchestrator, name, format string, stdout, stderr io.Writer) int {
-	res, err := orch.EnvsBuilder().BuildDetailed(ctx, name)
+	session := orch.NewTemplateSession(ctx, true)
+	res, err := orch.EnvsBuilder().BuildDetailedWithSession(session, name)
 	if err != nil {
 		fmt.Fprintf(stderr, "Inspect env failed: %v\n", err)
 		return exitCodeForContext(ctx, 1)
@@ -206,10 +210,11 @@ func runInspectEnv(ctx context.Context, orch *engine.Orchestrator, name, format 
 	}
 
 	report := InspectEnvReport{
-		Kind:    "env",
-		Name:    name,
-		Sources: toInspectSourceReports(res.Sources),
-		Env:     redactedEnv,
+		Kind:     "env",
+		Name:     name,
+		Sources:  toInspectSourceReports(res.Sources),
+		Env:      redactedEnv,
+		Warnings: res.Warnings,
 	}
 
 	if err := writeInspectOutput(stdout, format, report, formatEnvReportText(report)); err != nil {
@@ -220,7 +225,8 @@ func runInspectEnv(ctx context.Context, orch *engine.Orchestrator, name, format 
 }
 
 func runInspectTemplate(ctx context.Context, orch *engine.Orchestrator, name, format string, stdout, stderr io.Writer) int {
-	res, err := orch.TemplatesRenderer().RenderDetailed(ctx, name)
+	session := orch.NewTemplateSession(ctx, true)
+	res, err := orch.TemplatesRenderer().RenderDetailedWithSession(session, name)
 	if err != nil {
 		fmt.Fprintf(stderr, "Inspect template failed: %v\n", err)
 		return exitCodeForContext(ctx, 1)
@@ -242,6 +248,7 @@ func runInspectTemplate(ctx context.Context, orch *engine.Orchestrator, name, fo
 		ContentBytes: len(res.Content),
 		Sources:      toInspectSourceReports(res.Sources),
 		Entries:      redactedEntries,
+		Warnings:     res.Warnings,
 	}
 
 	if err := writeInspectOutput(stdout, format, report, formatTemplateReportText(report)); err != nil {
@@ -314,6 +321,7 @@ func runInspectCommand(ctx context.Context, orch *engine.Orchestrator, cmdArgs [
 		Command:   displayCmd,
 		Env:       redactedEnv,
 		Templates: templates,
+		Warnings:  details.Warnings,
 	}
 
 	if err := writeInspectOutput(stdout, format, report, formatRunReportText(report)); err != nil {
@@ -433,6 +441,7 @@ func formatEnvReportText(r InspectEnvReport) string {
 			fmt.Fprintf(&b, "  %s=%s\n", k, runner.RedactedPlaceholder)
 		}
 	}
+	formatWarningsText(&b, r.Warnings)
 	return b.String()
 }
 
@@ -451,6 +460,7 @@ func formatTemplateReportText(r InspectTemplateReport) string {
 			}
 		}
 	}
+	formatWarningsText(&b, r.Warnings)
 	return b.String()
 }
 
@@ -487,7 +497,18 @@ func formatRunReportText(r InspectRunReport) string {
 			fmt.Fprintf(&b, "  %s (%s)\n", t.Template, strings.Join(parts, ", "))
 		}
 	}
+	formatWarningsText(&b, r.Warnings)
 	return b.String()
+}
+
+func formatWarningsText(b *strings.Builder, warnings []string) {
+	if len(warnings) == 0 {
+		return
+	}
+	b.WriteString("Warnings:\n")
+	for _, w := range warnings {
+		fmt.Fprintf(b, "  - %s\n", w)
+	}
 }
 
 func formatSourcesText(b *strings.Builder, sources []InspectSourceReport) {

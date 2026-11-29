@@ -111,7 +111,7 @@ func Run(args []string, cfg *config.Config) int {
 		if len(cmdToDisplay) == 0 {
 			cmdToDisplay = cmdArgs
 		}
-		printDryRunPreview(cmdToDisplay, envDetails.InjectedKeys, envDetails.RenderedTemplates, envDetails.MaskSecrets)
+		printDryRunPreviewWithWarnings(cmdToDisplay, envDetails.InjectedKeys, envDetails.RenderedTemplates, envDetails.MaskSecrets, envDetails.Warnings)
 		return 0
 	}
 
@@ -210,6 +210,10 @@ func maskDryRunString(s string, trie *runner.MaskTrie) string {
 }
 
 func printDryRunPreview(cmdArgs []string, injectedKeys []string, templates []engine.RenderedTemplateDelivery, maskSecrets []string) {
+	printDryRunPreviewWithWarnings(cmdArgs, injectedKeys, templates, maskSecrets, nil)
+}
+
+func printDryRunPreviewWithWarnings(cmdArgs []string, injectedKeys []string, templates []engine.RenderedTemplateDelivery, maskSecrets []string, warnings []string) {
 	trie := runner.NewMaskTrie(maskSecrets)
 	fmt.Println("[DRY RUN] Command execution preview:")
 	fmt.Printf("Command: %s\n", maskDryRunString(strings.Join(cmdArgs, " "), trie))
@@ -234,6 +238,12 @@ func printDryRunPreview(cmdArgs []string, injectedKeys []string, templates []eng
 			default:
 				fmt.Printf("  %s (driver=%s, path=%s, persist=%t)\n", tpl.TemplateName, tpl.Driver, maskDryRunString(tpl.Path, trie), tpl.Persist)
 			}
+		}
+	}
+	if len(warnings) > 0 {
+		fmt.Println("Warnings:")
+		for _, w := range warnings {
+			fmt.Printf("  %s\n", maskDryRunString(w, trie))
 		}
 	}
 }

@@ -87,7 +87,7 @@ func TestPureTemplateHelpers(t *testing.T) {
 }
 
 func TestLegacyTemplateLookupFunctionsRemoved(t *testing.T) {
-	removed := []string{"get", "tryGet", "entry", "search", "include", "includeFile", "exec"}
+	removed := []string{"get", "tryGet", "entry", "search", "include", "includeFile"}
 	ruleFuncs := ruleTemplateFuncs()
 	stdFuncs := config.StandardTemplateFuncs()
 
@@ -98,6 +98,19 @@ func TestLegacyTemplateLookupFunctionsRemoved(t *testing.T) {
 		if _, exists := stdFuncs[fn]; exists {
 			t.Errorf("legacy template function %q must not exist in config.StandardTemplateFuncs()", fn)
 		}
+	}
+
+	if _, exists := ruleFuncs["exec"]; !exists {
+		t.Errorf("secure exec function must be registered in ruleTemplateFuncs()")
+	}
+	if _, exists := stdFuncs["exec"]; !exists {
+		t.Errorf("secure exec function must be registered in config.StandardTemplateFuncs()")
+	}
+	if _, exists := ruleFuncs["list"]; !exists {
+		t.Errorf("list function must be registered in ruleTemplateFuncs()")
+	}
+	if _, exists := stdFuncs["list"]; !exists {
+		t.Errorf("list function must be registered in config.StandardTemplateFuncs()")
 	}
 
 	re := NewRuleEngine()
