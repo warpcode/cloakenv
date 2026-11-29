@@ -1,0 +1,44 @@
+{
+  "name": "cloakenv",
+  "build": {
+    "dockerfile": "Dockerfile",
+    "context": "."
+  },
+  "features": {
+    "ghcr.io/devcontainers/features/github-cli:1": {}
+  },
+  "containerEnv": {
+    "CGO_ENABLED": "1"
+  },
+  "mounts": [
+    "source=cloakenv-gomodcache,target=/go/pkg/mod,type=volume"
+  ],
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "golang.go",
+        "redhat.vscode-yaml",
+        "timonwong.shellcheck",
+        "editorconfig.editorconfig"
+      ],
+      "settings": {
+        "go.useLanguageServer": true,
+        "go.lintTool": "golangci-lint-v2",
+        "go.lintOnSave": "package",
+        "go.formatTool": "goimports",
+        "go.testFlags": [
+          "-v",
+          "-race"
+        ],
+        "editor.formatOnSave": true,
+        "[go]": {
+          "editor.codeActionsOnSave": {
+            "source.organizeImports": "explicit"
+          }
+        }
+      }
+    }
+  },
+  "postCreateCommand": "go mod download && go version && golangci-lint version",
+  "remoteUser": "vscode"
+}

@@ -11,6 +11,9 @@ Thank you for contributing to `cloakenv`! We welcome bug reports, feature reques
 - Git
 - `make`
 
+### Dev Container
+This repository includes a `.devcontainer/` configuration with Go 1.26, `golangci-lint`, `govulncheck`, `jq`, `shellcheck`, and the GitHub CLI preinstalled. Open the repository in VS Code (or any Dev Container-compatible IDE) and select **Reopen in Container** to start developing with the full toolchain and editor extensions configured automatically.
+
 ### Building and Testing
 
 ```bash
