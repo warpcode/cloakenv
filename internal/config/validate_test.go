@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -156,16 +157,16 @@ autoload:
 		}
 	})
 
-	t.Run("legacy vault output keys are rejected", func(t *testing.T) {
-		for _, legacyField := range []string{
+	t.Run("unsupported vault output keys are rejected", func(t *testing.T) {
+		for _, unsupportedField := range []string{
 			`include_fields: ["*"]`,
 			`exclude_fields: ["notes"]`,
 			`key_format: env`,
 			`mapping: [{match: "^Password$", key: "SECRET"}]`,
 			`attributes: {foo: bar}`,
 		} {
-			yamlData := "vaults:\n  work:\n    provider: keepass\n    vault_path: " + filepath.ToSlash(dummyDb) + "\n    " + legacyField + "\n"
-			cfgPath := filepath.Join(tempDir, "legacy_"+strings.Split(legacyField, ":")[0]+".yaml")
+			yamlData := "vaults:\n  work:\n    provider: keepass\n    vault_path: " + filepath.ToSlash(dummyDb) + "\n    " + unsupportedField + "\n"
+			cfgPath := filepath.Join(tempDir, "unsupported_"+strings.Split(unsupportedField, ":")[0]+".yaml")
 			if err := os.WriteFile(cfgPath, []byte(yamlData), 0600); err != nil {
 				t.Fatalf("failed to write config: %v", err)
 			}
@@ -174,10 +175,10 @@ autoload:
 				t.Fatalf("unexpected error: %v", err)
 			}
 			if res.IsValid() {
-				t.Fatalf("expected validation failure for legacy key %s, but passed", legacyField)
+				t.Fatalf("expected validation failure for unsupported key %s, but passed", unsupportedField)
 			}
-			if !strings.Contains(strings.Join(res.Errors, "\n"), "legacy key") {
-				t.Errorf("expected legacy key error message for %s, got: %v", legacyField, res.Errors)
+			if !strings.Contains(strings.Join(res.Errors, "\n"), "unsupported key") {
+				t.Errorf("expected unsupported key error message for %s, got: %v", unsupportedField, res.Errors)
 			}
 		}
 	})
@@ -324,8 +325,8 @@ templates:
 func TestValidate_ReviewRegressionCoverage(t *testing.T) {
 	tempDir := t.TempDir()
 
-	t.Run("all 12 legacy vault keys are rejected with migration hints", func(t *testing.T) {
-		legacyCases := []struct {
+	t.Run("all 12 unsupported vault keys are rejected with replacement hints", func(t *testing.T) {
+		unsupportedCases := []struct {
 			key  string
 			yaml string
 		}{
@@ -342,13 +343,13 @@ func TestValidate_ReviewRegressionCoverage(t *testing.T) {
 			{"resolve_values", "resolve_values: true"},
 			{"source_vaults", "source_vaults: [env]"},
 		}
-		if len(legacyCases) != len(legacyVaultKeys) {
-			t.Fatalf("test covers %d legacy keys, want %d", len(legacyCases), len(legacyVaultKeys))
+		if len(unsupportedCases) != len(unsupportedVaultKeys) {
+			t.Fatalf("test covers %d unsupported keys, want %d", len(unsupportedCases), len(unsupportedVaultKeys))
 		}
-		for _, tc := range legacyCases {
+		for _, tc := range unsupportedCases {
 			t.Run(tc.key, func(t *testing.T) {
 				cfgYAML := "vaults:\n  v:\n    provider: env\n    " + tc.yaml + "\n"
-				p := filepath.Join(tempDir, "legacy_"+tc.key+".yaml")
+				p := filepath.Join(tempDir, "unsupported_"+tc.key+".yaml")
 				if err := os.WriteFile(p, []byte(cfgYAML), 0o600); err != nil {
 					t.Fatal(err)
 				}
@@ -357,17 +358,17 @@ func TestValidate_ReviewRegressionCoverage(t *testing.T) {
 					t.Fatalf("unexpected error: %v", err)
 				}
 				if res.IsValid() {
-					t.Fatalf("expected legacy key %q to fail validation", tc.key)
+					t.Fatalf("expected unsupported key %q to fail validation", tc.key)
 				}
 				found := false
 				for _, e := range res.Errors {
-					if strings.Contains(e, tc.key) && strings.Contains(e, "no longer supported") {
+					if strings.Contains(e, tc.key) && strings.Contains(e, "unsupported key") && strings.Contains(e, "(") {
 						found = true
 						break
 					}
 				}
 				if !found {
-					t.Errorf("expected migration hint for %q, got errors: %v", tc.key, res.Errors)
+					t.Errorf("expected replacement hint for %q, got errors: %v", tc.key, res.Errors)
 				}
 			})
 		}
@@ -637,9 +638,9 @@ func TestValidatePR484ReviewFixes(t *testing.T) {
 			wantErr: "set rule cannot specify match/value_match/key/value fields",
 		},
 		{
-			name:    "legacy vault keys via YAML anchor alias",
+			name:    "unsupported vault keys via YAML anchor alias",
 			yaml:    "vaults:\n  base: &base_vault\n    provider: env\n    include_fields:\n      - FOO\n  aliased: *base_vault\n",
-			wantErr: `vault "aliased": legacy key "include_fields" is no longer supported`,
+			wantErr: `vault "aliased": unsupported key "include_fields" (`,
 		},
 	}
 
@@ -1011,7 +1012,11 @@ func TestValidate_ExecPolicyAndContexts(t *testing.T) {
 	if err := os.WriteFile(notADir, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	helperBin := filepath.Join(tempDir, "my-helper")
+	helperName := "my-helper"
+	if runtime.GOOS == "windows" {
+		helperName += ".exe"
+	}
+	helperBin := filepath.Join(tempDir, helperName)
 	if err := os.WriteFile(helperBin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}

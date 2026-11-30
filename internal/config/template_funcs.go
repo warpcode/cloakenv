@@ -51,7 +51,7 @@ func TemplateUsesFunc(t *texttemplate.Template, fnName string) bool {
 		return false
 	}
 	for _, sub := range t.Templates() {
-		if sub.Tree != nil && sub.Tree.Root != nil && parseNodeUsesFunc(sub.Tree.Root, fnName) {
+		if sub.Tree != nil && sub.Root != nil && parseNodeUsesFunc(sub.Root, fnName) {
 			return true
 		}
 	}

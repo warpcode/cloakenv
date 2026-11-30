@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -278,7 +279,11 @@ func TestInspectRunRedactsShortAndTransformedSecretsInPath(t *testing.T) {
 func TestInspect_ExecPreviewNeverExecutesAndEmitsWarnings(t *testing.T) {
 	tempDir := t.TempDir()
 	markerFile := filepath.Join(tempDir, "exec-ran.txt")
-	counterBin := filepath.Join(tempDir, "counter-cli")
+	counterName := "counter-cli"
+	if runtime.GOOS == "windows" {
+		counterName += ".exe"
+	}
+	counterBin := filepath.Join(tempDir, counterName)
 	if err := os.WriteFile(counterBin, []byte("#!/bin/sh\necho ran >> "+markerFile+"\necho real-secret-token\n"), 0755); err != nil {
 		t.Fatal(err)
 	}

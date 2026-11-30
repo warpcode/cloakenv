@@ -86,17 +86,17 @@ func TestPureTemplateHelpers(t *testing.T) {
 	}
 }
 
-func TestLegacyTemplateLookupFunctionsRemoved(t *testing.T) {
+func TestRemovedTemplateFunctionsAreNotRegistered(t *testing.T) {
 	removed := []string{"get", "tryGet", "entry", "search", "include", "includeFile"}
 	ruleFuncs := ruleTemplateFuncs()
 	stdFuncs := config.StandardTemplateFuncs()
 
 	for _, fn := range removed {
 		if _, exists := ruleFuncs[fn]; exists {
-			t.Errorf("legacy template function %q must not exist in ruleTemplateFuncs()", fn)
+			t.Errorf("removed template function %q must not exist in ruleTemplateFuncs()", fn)
 		}
 		if _, exists := stdFuncs[fn]; exists {
-			t.Errorf("legacy template function %q must not exist in config.StandardTemplateFuncs()", fn)
+			t.Errorf("removed template function %q must not exist in config.StandardTemplateFuncs()", fn)
 		}
 	}
 

@@ -11,7 +11,7 @@
 > [!NOTE]
 > **Partially Superseded by [ADR-0003](0003-declarative-envs-templates-and-zero-leak-cli.md)**:
 > - **Still Active**: Unified Go `text/template` engine (`missingkey=error`), pure key/value transformation helpers (`toEnv`, `toKv`, `toJSON`, `toYAML`, `upper`, `lower`, `env`, `snake`, `kebab`, `keys`, `values`, `join`), and verbatim child-command argument pass-through safety.
-> - **Superseded / Retired**: `custom_vault`, `search` vaults, per-vault `include_fields`/`exclude_fields`/`mapping`/`key_format`/`attributes`/`resolve_values`, impure template functions (`get`, `entry`, `search`, `include`, `includeFile`), and CLI `get`/`show`/`run -m`. See the [Migration Guide](../reference/migration-guide.md).
+> - **Superseded / Retired**: `custom_vault`, `search` vaults, per-vault `include_fields`/`exclude_fields`/`mapping`/`key_format`/`attributes`/`resolve_values`, impure template functions (`get`, `entry`, `search`, `include`, `includeFile`), and CLI `get`/`show`/`run -m`. See [ADR-0003](0003-declarative-envs-templates-and-zero-leak-cli.md) and [Configuration Schema Reference](../reference/config-schema.md#6-unsupported-configuration-keys).
 
 ---
 
@@ -23,7 +23,7 @@
 
 - **P0 (Non-Negotiables)**: Zero new external dependencies (use Go stdlib), strict separation between multi-entry vaults (`search`) and single-entry K/V stores (`custom_vault` entities), and fail-closed template evaluation (`missingkey=error`) so secret typos never silently produce `<no value>`.
 - **P1 (Differentiators)**: Single unified templating syntax (`{{ ... }}`) replacing `${scheme://...}`, per-entry computed `attributes` on all vault types, and metadata-aware `mapping.key` disambiguation (`{{ .meta.Title | env }}_$1`).
-- **P2 (Tie-Breakers)**: Idiomatic Go `text/template` pipeline semantics (`|`) and backward compatibility for legacy flat `custom_vault` entities and CLI bare URIs.
+- **P2 (Tie-Breakers)**: Idiomatic Go `text/template` pipeline semantics (`|`) and compatibility for flat `custom_vault` entities and CLI bare URIs.
 
 ---
 
@@ -67,7 +67,7 @@
 ### Option 1: Unified Go `text/template` + Composed `custom_vault` Entities
 - Good, because it uses Go's standard library (`text/template`) with zero new dependencies.
 - Good, because `.meta`, `.attributes`, and `.entries` cleanly separate entry metadata from K/V attributes (`toEnv`/`toKv` never leak `Title` or `Tags`).
-- Good, because strict/legacy mode detection on `custom_vault` entities catches config key typos on composed entities while preserving 100% backward compatibility for flat entities.
+- Good, because strict mode detection on `custom_vault` entities catches config key typos on composed entities while preserving compatibility for flat entities.
 - Bad, because `${scheme://...}` syntax in existing test fixtures and example configs must be updated to `{{ get "scheme://..." }}`.
 
 ### Option 2: Custom `${...}` Pipeline Parser

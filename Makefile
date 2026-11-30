@@ -48,4 +48,5 @@ verify:
 
 agents-check:
 	@./scripts/check_agents.sh
+	@./scripts/check-terminology.sh
 

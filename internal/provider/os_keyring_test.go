@@ -447,7 +447,7 @@ func TestOSKeyringProvider_BlocksInternalAccountsEverywhere(t *testing.T) {
 	store := NewMockKeyringStore()
 	_ = store.Set("myservice", keyringAccount, "internal-token")
 	_ = store.Set("myservice", cacheDiskKeyringAccount, "disk-aes-key")
-	_ = store.Set("myservice", "cache-master-key", "legacy-master")
+	_ = store.Set("myservice", "cache-master-key", "stale-master")
 	_ = store.Set("myservice", "provider/work", "work-pass")
 	_ = store.Set("myservice", "cache/item", "cached-val")
 	_ = store.Set("myservice", cacheKeyringAccountPrefix+"item", "cached-v2-val")

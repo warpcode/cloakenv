@@ -82,16 +82,6 @@ func formatEnvMap(envMap map[string]string) []string {
 	return keys
 }
 
-// resolveAutoloadEnvs resolves an ordered slice of AutoloadEnvItem (named envs and inline maps)
-// into a flat map[string]string where later items override earlier items and inline template
-// values can reference previously resolved variables.
-func (eb *EnvBuilder) resolveAutoloadEnvs(ctx context.Context, items []config.AutoloadEnvItem) (map[string]string, error) {
-	session := eb.newBoundSession(ctx, false)
-	defer session.Close()
-	resolved, _, err := eb.resolveAutoloadEnvsWithSession(session, items)
-	return resolved, err
-}
-
 func (eb *EnvBuilder) newBoundSession(ctx context.Context, preview bool) *TemplateSession {
 	session := NewTemplateSession(ctx, eb.execRunner, preview, eb.auditLogger)
 	var fetcher VaultEntryFetcher
@@ -189,16 +179,9 @@ type RenderedTemplateDelivery struct {
 	Secrets      []string
 }
 
-// resolveAutoloadTemplates renders each autoload template and evaluates any
+// resolveAutoloadTemplatesWithSession renders each autoload template and evaluates any
 // templated target path against the resolved autoload envs map.
 const redactedPathPlaceholder = "<REDACTED>"
-
-func (eb *EnvBuilder) resolveAutoloadTemplates(ctx context.Context, templates []config.AutoloadTemplateConfig, resolvedEnvs map[string]string, redactedPreview bool) ([]RenderedTemplateDelivery, error) {
-	session := eb.newBoundSession(ctx, redactedPreview)
-	defer session.Close()
-	rendered, _, err := eb.resolveAutoloadTemplatesWithSession(session, templates, resolvedEnvs, redactedPreview)
-	return rendered, err
-}
 
 func (eb *EnvBuilder) resolveAutoloadTemplatesWithSession(session *TemplateSession, templates []config.AutoloadTemplateConfig, resolvedEnvs map[string]string, redactedPreview bool) ([]RenderedTemplateDelivery, []MatchedEntrySummary, error) {
 	if len(templates) == 0 {

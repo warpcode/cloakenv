@@ -276,8 +276,9 @@ func (s *TemplateSession) bindBackend(b dynamicRefBackend) {
 	}
 }
 
-// Close clears per-session memoization caches and secret-bearing maps when the
-// resolution session ends.
+// Close clears per-session memoization caches and temporary resolved maps when
+// the resolution session ends, while intentionally retaining SecretCollector so
+// downstream MaskSecrets continues masking child output.
 func (s *TemplateSession) Close() {
 	if s == nil {
 		return

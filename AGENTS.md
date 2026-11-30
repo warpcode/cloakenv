@@ -51,6 +51,8 @@ Equivalently, run `make verify` to execute this pipeline. Run `make agents-check
   Never write temporary, review, or scratch files to the workspace root; use `/tmp/` or conversation scratch dirs.
 - **Documentation synchronization**:
   Whenever any feature, provider, rule, template function, configuration key, or CLI command/flag is added, modified, or removed, audit and update the affected guides in `docs/` (see `docs/README.md`), `README.md`, `examples/config.yaml`, `AGENTS.md`, and `docs/adr/` / `docs/plans/` in the same change so documentation never drifts from code ground truth.
+- **Terminology consistency**:
+  Do not describe unreleased or removed behaviour as a prior-product compatibility layer; use "removed", "unsupported", or "not provided". Enforced by `scripts/check-terminology.sh` via `make agents-check`.
 
 ## 🧬 Core Invariants
 
@@ -61,7 +63,7 @@ Equivalently, run `make verify` to execute this pipeline. Run `make agents-check
 - **Declarative `RuleEngine` Pipeline**:
   All filtering, key remapping, formatting, and value transformation happen in `internal/engine/rules.go` (`pass`, `match`, `set` with last-rule-wins semantics and reserved metadata key protection) and `internal/engine/output_pipeline.go` (`EnvsBuilder`, `TemplatesRenderer`), never inside provider wrappers.
 - **Unified Pure Go Templating**:
-  Templates evaluate Go `text/template` with `.Option("missingkey=error")` and helper functions (`hasTag`, `default`, `coalesce`, `list`, `toEnv`, `toKv`, `toJSON`, `fromJSON`, `toYAML`, `fromYAML`, `upper`, `lower`, `env`, `snake`, `kebab`, `keys`, `values`, `join`, `shquote`, `exec`, `resolveEnv`, `resolveVault`, `resolveTemplate`). Retired URI/include template functions (`get`, `tryGet`, `entry`, `search`, `include`, `includeFile`) and `${...}` interpolation are permanently removed.
+  Templates evaluate Go `text/template` with `.Option("missingkey=error")` and helper functions (`hasTag`, `default`, `coalesce`, `list`, `toEnv`, `toKv`, `toJSON`, `toJson`, `json`, `fromJSON`, `fromJson`, `toYAML`, `toYaml`, `yaml`, `fromYAML`, `fromYaml`, `upper`, `lower`, `env`, `snake`, `kebab`, `keys`, `values`, `join`, `shquote`, `shellQuote`, `exec`, `resolveEnv`, `resolveVault`, `resolveTemplate`). Unsupported functions (`get`, `tryGet`, `entry`, `search`, `include`, `includeFile`) and `${...}` interpolation are not registered.
 - **Secure `exec` Execution Invariant**:
   `exec` is argv-only, allowlisted, timeout-bound, audited (`exec://<basename>`), and never re-templated. It is opt-in (`exec.enabled: true`), non-executing in preview modes (`inspect`, `run --dry-run`), and rejected in `query:`, `pass`, `match`, and `set` key contexts.
 - **Lazy Dynamic Template Reference Invariant**:

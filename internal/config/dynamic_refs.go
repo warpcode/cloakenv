@@ -64,8 +64,8 @@ func ExtractTemplateDynamicRefs(name, tmplStr string) ([]StaticRefEdge, error) {
 	}
 	var refs []StaticRefEdge
 	for _, sub := range t.Templates() {
-		if sub.Tree != nil && sub.Tree.Root != nil {
-			collectDynamicRefsFromNode(sub.Tree.Root, &refs)
+		if sub.Tree != nil && sub.Root != nil {
+			collectDynamicRefsFromNode(sub.Root, &refs)
 		}
 	}
 	return refs, nil
@@ -258,7 +258,7 @@ func BuildStaticReferenceGraph(cfg *Config) StaticRefGraph {
 					resolvedPath = filepath.Join(baseDir, resolvedPath)
 				}
 				resolvedPath = filepath.Clean(resolvedPath)
-				data, err := os.ReadFile(resolvedPath) //nolint:gosec // operator-configured template path
+				data, err := os.ReadFile(resolvedPath)
 				if err != nil {
 					graph.MissingTemplatePaths = append(graph.MissingTemplatePaths, MissingTemplatePath{
 						Template: tmplName,
@@ -385,7 +385,7 @@ func canonicalCycleSignature(cycle []StaticRefNode) string {
 		}
 	}
 	parts := make([]string, 0, len(cycle))
-	for i := range len(cycle) {
+	for i := range cycle {
 		parts = append(parts, cycle[(minIdx+i)%len(cycle)].key())
 	}
 	return strings.Join(parts, "->")

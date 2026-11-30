@@ -3,7 +3,7 @@
 All template expressions in `query:`, `rules:`, `templates:`, and `autoload:` execute via Go's standard library `text/template` with `.Option("missingkey=error")` and a curated `FuncMap`.
 
 > [!IMPORTANT]
-> Retired impure template functions (`get`, `tryGet`, `entry`, `search`, `include`, `includeFile`) and `${...}` interpolation are permanently removed. External command execution is exclusively available through the opt-in, allowlisted [`exec`](../../README.md#external-command-execution-exec) function, and dynamic resource composition is exclusively available through the opt-in, allowlisted [`resolveEnv`, `resolveVault`, and `resolveTemplate`](../../README.md#dynamic-template-references) functions in allowed contexts (`templates:`, `set` values, and `autoload` inline env/`path:` templates). All four are rejected in `query:`, `pass`, `match` key/value, and `set` key contexts.
+> Unsupported functions (`get`, `tryGet`, `entry`, `search`, `include`, `includeFile`) and `${...}` interpolation are not provided. External command execution is exclusively available through the opt-in, allowlisted [`exec`](../../README.md#external-command-execution-exec) function, and dynamic resource composition is exclusively available through the opt-in, allowlisted [`resolveEnv`, `resolveVault`, and `resolveTemplate`](../../README.md#dynamic-template-references) functions in allowed contexts (`templates:`, `set` values, and `autoload` inline env/`path:` templates). All four are rejected in `query:`, `pass`, `match` key/value, and `set` key contexts.
 
 ---
 

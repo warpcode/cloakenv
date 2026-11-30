@@ -51,6 +51,7 @@ Names may be computed dynamically via template expressions; empty or non-string 
 
 ### 3.4 Policy Configuration, Purity, and Observability
 - `templating.dynamic_refs` configures `enabled` (must be YAML `bool`, default `false`), `allow.{envs,templates,vaults}` (exact configured names or `"*"`, rejecting globs and unknown names at `config.Validate`), and `max_depth` (`1..128`, default `32`).
+- **Threat-model note on `allow.vaults: ["*"]`**: Setting `allow.vaults: ["*"]` is an explicit opt-in that permits any template to read raw entries from any configured vault (including built-in `env` and `keyring`), regardless of the caller's static `vaults:` scoping. Prefer explicit vault names in `allow.vaults` wherever possible.
 - `EvaluateQueryPredicate`, `pass`, `match`, and `set` key evaluation reject `exec`, `resolveEnv`, `resolveVault`, and `resolveTemplate`.
 - `EnvBuildResult`, `TemplateRenderResult`, and `CommandEnvDetails` record `ResolutionTrace` (`{Kind, Name, Query, Depth, Via}`) and include dynamically resolved vault entries in `Sources` with `Via` attribution (for example `template "base_json"`). `cloakenv inspect` displays the trace and `Via` labels while keeping all secret values `<REDACTED>`.
 - `cloakenv doctor` reports the static reference graph for constant-name references, notes dynamic-name references as runtime-checked, warns on static cycles, and flags missing template paths.

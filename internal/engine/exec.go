@@ -281,11 +281,11 @@ func (r *ExecRunner) checkAllowArgs(matchedAllowEntries []string, cmdArgs []stri
 		return true
 	}
 	hasAnyRule := false
+	matchedPrefix := false
 	for _, entry := range matchedAllowEntries {
 		prefixes, ok := r.cfg.AllowArgs[entry]
 		if !ok {
-			// If an allowlisted entry has no allow_args constraint, it permits any args.
-			return true
+			continue
 		}
 		hasAnyRule = true
 		for _, prefix := range prefixes {
@@ -300,11 +300,15 @@ func (r *ExecRunner) checkAllowArgs(matchedAllowEntries []string, cmdArgs []stri
 				}
 			}
 			if match {
-				return true
+				matchedPrefix = true
+				break
 			}
 		}
 	}
-	return !hasAnyRule
+	if !hasAnyRule {
+		return true
+	}
+	return matchedPrefix
 }
 
 func (r *ExecRunner) runProcess(parentCtx context.Context, displayExe, resolvedExe string, cmdArgs []string, _ *TemplateSession) (string, error) {

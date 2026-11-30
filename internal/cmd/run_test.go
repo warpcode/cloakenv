@@ -10,12 +10,34 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/warpcode/cloakenv/internal/config"
 	"github.com/warpcode/cloakenv/internal/engine"
 )
+
+func TestMain(m *testing.M) {
+	exePath, err := os.Executable()
+	if err != nil || exePath == "" {
+		exePath = os.Args[0]
+	}
+	if data, readErr := os.ReadFile(exePath + ".helper.json"); readErr == nil {
+		var cfg struct {
+			MarkerFile string `json:"marker_file"`
+		}
+		if jsonErr := json.Unmarshal(data, &cfg); jsonErr == nil && cfg.MarkerFile != "" {
+			if f, openErr := os.OpenFile(cfg.MarkerFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); openErr == nil {
+				_, _ = f.WriteString("ran\n")
+				_ = f.Close()
+			}
+		}
+		_, _ = os.Stdout.WriteString("super-exec-secret-497\n")
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
 
 // TestHelperProcess is a fake command used by TestRunCommandExecution
 // to verify that environment variables are passed down and masked on stdout.
@@ -343,31 +365,6 @@ func TestRun_Autoload(t *testing.T) {
 		output := string(out)
 		if strings.Contains(output, "CLOAKENV_TEST_AUTOLOAD_VAR=") {
 			t.Errorf("Expected output NOT to contain CLOAKENV_TEST_AUTOLOAD_VAR with --no-autoload flag, but got:\n%s", output)
-		}
-	})
-
-	t.Run("Disables autoload when deprecated hidden alias --skip-autoload flag is passed", func(t *testing.T) {
-		runArgs := []string{
-			"--skip-autoload",
-			"--",
-			os.Args[0], "-test.run=TestHelperProcess",
-		}
-		cmd := exec.Command(os.Args[0], "-test.run=TestRun_Autoload")
-		argsData, _ := json.Marshal(runArgs)
-		cmd.Env = append(os.Environ(),
-			"GO_WANT_RUN_AUTOLOAD_SUBPROCESS=1",
-			"RUN_ARGS="+string(argsData),
-			"GO_WANT_HELPER_PROCESS=1",
-		)
-
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("Subprocess failed: %v, output: %s", err, string(out))
-		}
-
-		output := string(out)
-		if strings.Contains(output, "CLOAKENV_TEST_AUTOLOAD_VAR=") {
-			t.Errorf("Expected output NOT to contain CLOAKENV_TEST_AUTOLOAD_VAR with --skip-autoload flag, but got:\n%s", output)
 		}
 	})
 
@@ -797,9 +794,35 @@ func TestRun_ExecDryRunAndRuntimeMasking(t *testing.T) {
 
 	tempDir := t.TempDir()
 	markerFile := filepath.Join(tempDir, "ran.marker")
-	execBin := filepath.Join(tempDir, "secret-cli")
-	script := "#!/bin/sh\necho ran >> " + markerFile + "\necho super-exec-secret-497\n"
-	if err := os.WriteFile(execBin, []byte(script), 0755); err != nil {
+	helperName := "secret-cli"
+	if runtime.GOOS == "windows" {
+		helperName += ".exe"
+	}
+	execBin := filepath.Join(tempDir, helperName)
+	selfExe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := os.Open(selfExe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst, err := os.OpenFile(execBin, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		_ = src.Close()
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(dst, src); err != nil {
+		_ = dst.Close()
+		_ = src.Close()
+		t.Fatal(err)
+	}
+	_ = dst.Close()
+	_ = src.Close()
+	helperCfg, _ := json.Marshal(struct {
+		MarkerFile string `json:"marker_file"`
+	}{MarkerFile: markerFile})
+	if err := os.WriteFile(execBin+".helper.json", helperCfg, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -855,4 +878,26 @@ func TestRun_ExecDryRunAndRuntimeMasking(t *testing.T) {
 			t.Fatalf("expected masked exec secret in child stdout:\n%s", outStr)
 		}
 	})
+}
+
+func TestRun_RejectsRemovedSkipAutoloadFlag(t *testing.T) {
+	origStderr := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = w
+	defer func() { os.Stderr = origStderr }()
+
+	code := Run([]string{"--skip-autoload", "--", "echo", "hi"}, &config.Config{})
+	_ = w.Close()
+
+	var buf bytes.Buffer
+	_, _ = buf.ReadFrom(r)
+	if code != 1 {
+		t.Fatalf("expected exit code 1 for removed --skip-autoload flag, got %d", code)
+	}
+	if !strings.Contains(buf.String(), "unknown flag: --skip-autoload") {
+		t.Fatalf("expected unknown flag error for --skip-autoload, got %q", buf.String())
+	}
 }
