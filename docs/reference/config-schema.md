@@ -18,6 +18,7 @@ By default, `cloakenv` loads `~/.config/cloakenv/config.yaml`. Override this pat
 | `cache` | `CacheConfig` | Top-level cache settings (`default_ttl`; parsed in config, while per-vault `cache: true` currently defaults to `1h`). |
 | `keyring` | `KeyringConfig` | OS keyring namespace (`prefix`, `isolate`). |
 | `audit` | `AuditConfig` | Non-secret structured access logging (`enabled`, `log_path`, `format`). |
+| `exec` | `ExecConfig` | Opt-in allowlisted external command policy (`enabled`, `timeout`, `max_output_bytes`, `inherit_env`, `cwd`, `env`, `allow`, `mask_output`, `allow_args`). |
 | `vaults` | `map[string]VaultConfig` | Named read-only secret backends (`keepass`, `pass`, `vault`, `env`, `keyring`). |
 | `envs` | `map[string][]VaultSourceConfig` | Named flat environment variable pipelines. |
 | `templates` | `map[string]TemplateConfig` | Named template/artifact generators (`template`, `json`, `yaml`, `dotenv`). |
@@ -39,6 +40,17 @@ audit:
   enabled: false         # Default: false
   log_path: "~/.config/cloakenv/audit.jsonl"
   format: "jsonl"        # "jsonl" (default) or "json"
+
+exec:
+  enabled: false         # Opt-in; default: false
+  timeout: "5s"          # Default: 5s; maximum: 60s
+  max_output_bytes: 1048576  # Default: 1 MiB; maximum: 16 MiB
+  inherit_env: false     # Default: false
+  cwd: ""                # Optional working directory (~ expansion supported)
+  env: {}                # Explicit child environment overrides
+  allow: []              # Required non-empty list of bare names or absolute paths when enabled
+  mask_output: true      # Default: true (register stdout in MaskSecrets)
+  allow_args: {}         # Optional per-command argv prefixes: map[string][][]string
 ```
 
 ---

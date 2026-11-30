@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -358,6 +359,71 @@ func TestDoctorCmd_StaleEphemeralFiles(t *testing.T) {
 		stderr.Reset()
 		if code := DoctorCmd([]string{"--strict"}, cfg, &stdout, &stderr); code != 1 {
 			t.Fatalf("expected exit 1 with --strict on stale ephemeral file, got %d\nstdout:\n%s", code, stdout.String())
+		}
+	})
+}
+
+func TestDoctorCmd_ExecPolicyChecksWithoutExecuting(t *testing.T) {
+	tempDir := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", tempDir)
+	t.Setenv("HOME", tempDir)
+	t.Setenv("LocalAppData", tempDir)
+
+	markerFile := filepath.Join(tempDir, "executed.marker")
+	helperName := "allow-tool"
+	if runtime.GOOS == "windows" {
+		helperName += ".exe"
+	}
+	helperBin := filepath.Join(tempDir, helperName)
+	if err := os.WriteFile(helperBin, []byte("#!/bin/sh\ntouch "+markerFile+"\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("reports resolved path and allowlisted status without executing", func(t *testing.T) {
+		cfgPath := filepath.Join(tempDir, "config.yaml")
+		cfgYAML := "exec:\n  enabled: true\n  allow:\n    - " + filepath.ToSlash(helperBin) + "\n"
+		if err := os.WriteFile(cfgPath, []byte(cfgYAML), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := config.Load(cfgPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stdout, stderr bytes.Buffer
+		if code := DoctorCmd([]string{"--strict"}, cfg, &stdout, &stderr); code != 0 {
+			t.Fatalf("expected exit 0, got %d\nstdout:\n%s\nstderr:\n%s", code, stdout.String(), stderr.String())
+		}
+		out := stdout.String()
+		if !strings.Contains(out, "Exec Policy:") || !strings.Contains(out, "(allowlisted=true)") || !strings.Contains(out, filepath.ToSlash(helperBin)) {
+			t.Fatalf("expected resolved allowlisted binary in doctor output:\n%s", out)
+		}
+		if _, err := os.Stat(markerFile); err == nil {
+			t.Fatalf("doctor executed allowlisted binary!")
+		}
+	})
+
+	t.Run("warns on missing binary and fails strict mode", func(t *testing.T) {
+		cfgPath := filepath.Join(tempDir, "missing.yaml")
+		cfgYAML := "exec:\n  enabled: true\n  allow:\n    - no-such-exec-binary-xyz\n"
+		if err := os.WriteFile(cfgPath, []byte(cfgYAML), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := config.Load(cfgPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stdout, stderr bytes.Buffer
+		if code := DoctorCmd([]string{}, cfg, &stdout, &stderr); code != 0 {
+			t.Fatalf("expected exit 0 without strict, got %d\nstdout:\n%s", code, stdout.String())
+		}
+		if !strings.Contains(stdout.String(), "[WARN]") || !strings.Contains(stdout.String(), "no-such-exec-binary-xyz") {
+			t.Fatalf("expected warning for missing allowlisted binary:\n%s", stdout.String())
+		}
+
+		stdout.Reset()
+		stderr.Reset()
+		if code := DoctorCmd([]string{"--strict"}, cfg, &stdout, &stderr); code != 1 {
+			t.Fatalf("expected exit 1 with --strict, got %d\nstdout:\n%s", code, stdout.String())
 		}
 	})
 }

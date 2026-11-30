@@ -10,12 +10,34 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/warpcode/cloakenv/internal/config"
 	"github.com/warpcode/cloakenv/internal/engine"
 )
+
+func TestMain(m *testing.M) {
+	exePath, err := os.Executable()
+	if err != nil || exePath == "" {
+		exePath = os.Args[0]
+	}
+	if data, readErr := os.ReadFile(exePath + ".helper.json"); readErr == nil {
+		var cfg struct {
+			MarkerFile string `json:"marker_file"`
+		}
+		if jsonErr := json.Unmarshal(data, &cfg); jsonErr == nil && cfg.MarkerFile != "" {
+			if f, openErr := os.OpenFile(cfg.MarkerFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); openErr == nil {
+				_, _ = f.WriteString("ran\n")
+				_ = f.Close()
+			}
+		}
+		_, _ = os.Stdout.WriteString("super-exec-secret-497\n")
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
 
 // TestHelperProcess is a fake command used by TestRunCommandExecution
 // to verify that environment variables are passed down and masked on stdout.
@@ -738,6 +760,124 @@ func TestPrintDryRunPreview_MasksSecretsInTemplatePath(t *testing.T) {
 	if !strings.Contains(out, "/tmp/<REDACTED>.yaml") || !strings.Contains(out, "/tmp/direct-<REDACTED>.env") {
 		t.Fatalf("expected masked paths in dry-run preview, got:\n%s", out)
 	}
+}
+
+func TestRun_ExecDryRunAndRuntimeMasking(t *testing.T) {
+	if os.Getenv("GO_WANT_RUN_EXEC_SUBPROCESS") == "1" {
+		var args []string
+		if err := json.Unmarshal([]byte(os.Getenv("RUN_ARGS")), &args); err != nil {
+			fmt.Fprintf(os.Stderr, "Failed to unmarshal RUN_ARGS: %v\n", err)
+			os.Exit(1)
+		}
+		execBin := os.Getenv("TEST_EXEC_BIN")
+		cfg := &config.Config{
+			Exec: config.ExecConfig{
+				Enabled:    true,
+				InheritEnv: true,
+				Allow:      []string{execBin},
+			},
+			Autoload: []config.AutoloadRule{
+				{
+					Match: "*TestHelperProcess*",
+					Envs: []config.AutoloadEnvItem{
+						config.InlineEnvItem(map[string]string{
+							"GO_WANT_HELPER_PROCESS": "1",
+							"CLOAKENV_TEST_EXEC_TOK": `{{ exec "` + filepath.ToSlash(execBin) + `" }}`,
+						}),
+					},
+				},
+			},
+		}
+		cfg.CompileAutoloadRules()
+		os.Exit(Run(args, cfg))
+	}
+
+	tempDir := t.TempDir()
+	markerFile := filepath.Join(tempDir, "ran.marker")
+	helperName := "secret-cli"
+	if runtime.GOOS == "windows" {
+		helperName += ".exe"
+	}
+	execBin := filepath.Join(tempDir, helperName)
+	selfExe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := os.Open(selfExe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst, err := os.OpenFile(execBin, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		_ = src.Close()
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(dst, src); err != nil {
+		_ = dst.Close()
+		_ = src.Close()
+		t.Fatal(err)
+	}
+	_ = dst.Close()
+	_ = src.Close()
+	helperCfg, _ := json.Marshal(struct {
+		MarkerFile string `json:"marker_file"`
+	}{MarkerFile: markerFile})
+	if err := os.WriteFile(execBin+".helper.json", helperCfg, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("run --dry-run never executes exec and prints warning", func(t *testing.T) {
+		runArgs := []string{"--dry-run", "--", os.Args[0], "-test.run=TestHelperProcess"}
+		argsData, _ := json.Marshal(runArgs)
+		cmd := exec.Command(os.Args[0], "-test.run=TestRun_ExecDryRunAndRuntimeMasking")
+		cmd.Env = append(os.Environ(),
+			"GO_WANT_RUN_EXEC_SUBPROCESS=1",
+			"RUN_ARGS="+string(argsData),
+			"TEST_EXEC_BIN="+execBin,
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("dry-run subprocess failed: %v\n%s", err, string(out))
+		}
+		outStr := string(out)
+		if !strings.Contains(outStr, "Warnings:") || !strings.Contains(outStr, "<REDACTED:exec>") {
+			t.Fatalf("expected dry-run warning with <REDACTED:exec>, got:\n%s", outStr)
+		}
+		if strings.Contains(outStr, "super-exec-secret-497") {
+			t.Fatalf("dry-run leaked exec secret:\n%s", outStr)
+		}
+		if _, statErr := os.Stat(markerFile); statErr == nil {
+			t.Fatalf("run --dry-run executed exec binary!")
+		}
+	})
+
+	t.Run("run executes allowlisted exec and masks stdout in child process", func(t *testing.T) {
+		_ = os.Remove(markerFile)
+		runArgs := []string{"--", os.Args[0], "-test.run=TestHelperProcess"}
+		argsData, _ := json.Marshal(runArgs)
+		cmd := exec.Command(os.Args[0], "-test.run=TestRun_ExecDryRunAndRuntimeMasking")
+		cmd.Env = append(os.Environ(),
+			"GO_WANT_RUN_EXEC_SUBPROCESS=1",
+			"RUN_ARGS="+string(argsData),
+			"TEST_EXEC_BIN="+execBin,
+			"GO_WANT_HELPER_PROCESS=1",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("run subprocess failed: %v\n%s", err, string(out))
+		}
+		outStr := string(out)
+		wantHash := sha256.Sum256([]byte("super-exec-secret-497"))
+		if !strings.Contains(outStr, "SHA256:CLOAKENV_TEST_EXEC_TOK="+hex.EncodeToString(wantHash[:])) {
+			t.Fatalf("expected child process to receive exec secret hash, got:\n%s", outStr)
+		}
+		if strings.Contains(outStr, "super-exec-secret-497") {
+			t.Fatalf("run leaked plaintext exec secret in child stdout:\n%s", outStr)
+		}
+		if !strings.Contains(outStr, "CLOAKENV_TEST_EXEC_TOK=<REDACTED>") {
+			t.Fatalf("expected masked exec secret in child stdout:\n%s", outStr)
+		}
+	})
 }
 
 func TestRun_RejectsRemovedSkipAutoloadFlag(t *testing.T) {

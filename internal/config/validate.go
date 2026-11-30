@@ -6,12 +6,15 @@ import (
 	"fmt"
 	"io"
 	"os"
+	osexec "os/exec"
 	pathpkg "path"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	texttemplate "text/template"
+	"time"
+	"unicode"
 
 	goyaml "gopkg.in/yaml.v3"
 
@@ -77,6 +80,7 @@ func Validate(configPath string, strict bool) (*ValidationResult, error) {
 	var rawDoc goyaml.Node
 	if err := goyaml.Unmarshal(data, &rawDoc); err == nil && len(rawDoc.Content) > 0 {
 		checkUnsupportedVaultKeys(rawDoc.Content[0], res)
+		checkExecBooleanNodes(rawDoc.Content[0], res)
 		if strict {
 			checkStrictTemplateKeys(rawDoc.Content[0], res)
 		}
@@ -140,6 +144,9 @@ func Validate(configPath string, strict bool) (*ValidationResult, error) {
 			}
 		}
 	}
+
+	// 2b. Validate Exec Policy
+	validateExecConfig(cfg.Exec, res)
 
 	// 3. Validate Envs
 	envNames := make([]string, 0, len(cfg.Envs))
@@ -478,6 +485,32 @@ func checkStrictTemplateKeys(doc *goyaml.Node, res *ValidationResult) {
 	}
 }
 
+func checkExecBooleanNodes(doc *goyaml.Node, res *ValidationResult) {
+	doc = derefYAMLNode(doc)
+	if doc == nil || doc.Kind != goyaml.MappingNode {
+		return
+	}
+	for i := 0; i+1 < len(doc.Content); i += 2 {
+		if doc.Content[i].Value != "exec" {
+			continue
+		}
+		execMap := derefYAMLNode(doc.Content[i+1])
+		if execMap == nil || execMap.Kind != goyaml.MappingNode {
+			continue
+		}
+		for j := 0; j+1 < len(execMap.Content); j += 2 {
+			key := execMap.Content[j].Value
+			if key != "enabled" && key != "inherit_env" && key != "mask_output" {
+				continue
+			}
+			valNode := derefYAMLNode(execMap.Content[j+1])
+			if valNode == nil || valNode.Kind != goyaml.ScalarNode || valNode.Tag != "!!bool" {
+				res.Errors = append(res.Errors, fmt.Sprintf("exec.%s: must be a boolean (true or false)", key))
+			}
+		}
+	}
+}
+
 func checkUnsupportedVaultKeys(doc *goyaml.Node, res *ValidationResult) {
 	doc = derefYAMLNode(doc)
 	if doc == nil || doc.Kind != goyaml.MappingNode {
@@ -521,7 +554,7 @@ func validateVaultSources(owner string, sources []VaultSourceConfig, cfg *Config
 		}
 
 		if src.Query != "" {
-			if err := validateTemplateSyntax(fmt.Sprintf("%s query", srcLabel), src.Query); err != nil {
+			if err := validateTemplateSyntaxWithExecPolicy(fmt.Sprintf("%s query", srcLabel), src.Query, false, "query"); err != nil {
 				res.Errors = append(res.Errors, err.Error())
 			}
 		}
@@ -544,11 +577,21 @@ func validateVaultSources(owner string, sources []VaultSourceConfig, cfg *Config
 					res.Errors = append(res.Errors, fmt.Sprintf("%s: pass rule cannot specify 'values' field", ruleLabel))
 				}
 				for _, pattern := range rule.Include {
+					if strings.Contains(pattern, "{{") {
+						if err := validatePassTemplateForbidden(fmt.Sprintf("%s include", ruleLabel), pattern); err != nil {
+							res.Errors = append(res.Errors, err.Error())
+						}
+					}
 					if _, err := pathpkg.Match(pattern, ""); err != nil {
 						res.Errors = append(res.Errors, fmt.Sprintf("%s: invalid include glob pattern %q: %v", ruleLabel, pattern, err))
 					}
 				}
 				for _, pattern := range rule.Exclude {
+					if strings.Contains(pattern, "{{") {
+						if err := validatePassTemplateForbidden(fmt.Sprintf("%s exclude", ruleLabel), pattern); err != nil {
+							res.Errors = append(res.Errors, err.Error())
+						}
+					}
 					if _, err := pathpkg.Match(pattern, ""); err != nil {
 						res.Errors = append(res.Errors, fmt.Sprintf("%s: invalid exclude glob pattern %q: %v", ruleLabel, pattern, err))
 					}
@@ -600,13 +643,13 @@ func validateVaultSources(owner string, sources []VaultSourceConfig, cfg *Config
 					res.Errors = append(res.Errors, fmt.Sprintf("%s: match rule missing 'key'", ruleLabel))
 				} else if strings.Contains(rule.Key, "{{") {
 					safeKey := RewriteCapturePlaceholdersForTemplate(rule.Key, keyPrimaryCapCount)
-					if err := validateTemplateSyntax(fmt.Sprintf("%s key", ruleLabel), safeKey); err != nil {
+					if err := validateTemplateSyntaxWithExecPolicy(fmt.Sprintf("%s key", ruleLabel), safeKey, false, "match key"); err != nil {
 						res.Errors = append(res.Errors, err.Error())
 					}
 				}
 				if strings.Contains(rule.Value, "{{") {
 					safeVal := RewriteCapturePlaceholdersForTemplate(rule.Value, valPrimaryCapCount)
-					if err := validateTemplateSyntax(fmt.Sprintf("%s value", ruleLabel), safeVal); err != nil {
+					if err := validateTemplateSyntaxWithExecPolicy(fmt.Sprintf("%s value", ruleLabel), safeVal, false, "match value"); err != nil {
 						res.Errors = append(res.Errors, err.Error())
 					}
 				}
@@ -628,7 +671,7 @@ func validateVaultSources(owner string, sources []VaultSourceConfig, cfg *Config
 				for _, k := range valKeys {
 					v := rule.Values[k]
 					if strings.Contains(k, "{{") {
-						if err := validateTemplateSyntax(fmt.Sprintf("%s set key %q", ruleLabel, k), k); err != nil {
+						if err := validateTemplateSyntaxWithExecPolicy(fmt.Sprintf("%s set key %q", ruleLabel, k), k, false, "set key"); err != nil {
 							res.Errors = append(res.Errors, err.Error())
 						}
 					}
@@ -646,11 +689,150 @@ func validateVaultSources(owner string, sources []VaultSourceConfig, cfg *Config
 }
 
 func validateTemplateSyntax(label, tmplStr string) error {
+	return validateTemplateSyntaxWithExecPolicy(label, tmplStr, true, "")
+}
+
+func validateTemplateSyntaxWithExecPolicy(label, tmplStr string, allowExec bool, contextName string) error {
 	t := texttemplate.New(label).Funcs(StandardTemplateFuncs())
-	if _, err := t.Parse(tmplStr); err != nil {
+	parsed, err := t.Parse(tmplStr)
+	if err != nil {
 		return fmt.Errorf("%s: template syntax error: %w", label, err)
 	}
+	if !allowExec && TemplateUsesFunc(parsed, "exec") {
+		return fmt.Errorf("%s: exec is not allowed in %s context", label, contextName)
+	}
 	return nil
+}
+
+func validatePassTemplateForbidden(label, pattern string) error {
+	t := texttemplate.New(label).Funcs(StandardTemplateFuncs())
+	parsed, err := t.Parse(pattern)
+	if err == nil && TemplateUsesFunc(parsed, "exec") {
+		return fmt.Errorf("%s: exec is not allowed in pass rule context", label)
+	}
+	return nil
+}
+
+func validateExecConfig(execCfg ExecConfig, res *ValidationResult) {
+	if execCfg.Timeout != "" {
+		d, err := time.ParseDuration(strings.TrimSpace(execCfg.Timeout))
+		if err != nil {
+			res.Errors = append(res.Errors, fmt.Sprintf("exec.timeout: invalid duration %q: %v", execCfg.Timeout, err))
+		} else if d <= 0 {
+			res.Errors = append(res.Errors, "exec.timeout: must be greater than zero")
+		} else if d > MaxExecTimeout {
+			res.Errors = append(res.Errors, fmt.Sprintf("exec.timeout: %s exceeds maximum %s", d, MaxExecTimeout))
+		}
+	}
+
+	if execCfg.MaxOutputBytes != nil {
+		if *execCfg.MaxOutputBytes <= 0 {
+			res.Errors = append(res.Errors, "exec.max_output_bytes: must be greater than zero")
+		} else if *execCfg.MaxOutputBytes > MaxExecMaxOutputBytes {
+			res.Errors = append(res.Errors, fmt.Sprintf("exec.max_output_bytes: %d exceeds maximum %d bytes (16 MiB)", *execCfg.MaxOutputBytes, MaxExecMaxOutputBytes))
+		}
+	}
+
+	if execCfg.Enabled && len(execCfg.Allow) == 0 {
+		res.Errors = append(res.Errors, "exec.allow: must be non-empty when exec is enabled")
+	}
+
+	allowSet := make(map[string]bool, len(execCfg.Allow))
+	for i, entry := range execCfg.Allow {
+		label := fmt.Sprintf("exec.allow[%d]", i)
+		if strings.TrimSpace(entry) == "" || entry != strings.TrimSpace(entry) {
+			res.Errors = append(res.Errors, fmt.Sprintf("%s: entry cannot be empty or have leading/trailing whitespace", label))
+			continue
+		}
+		if strings.ContainsRune(entry, 0) || strings.ContainsAny(entry, "\r\n") {
+			res.Errors = append(res.Errors, fmt.Sprintf("%s: entry %q cannot contain NUL or newline characters", label, entry))
+			continue
+		}
+		if strings.ContainsAny(entry, "*?[") {
+			res.Errors = append(res.Errors, fmt.Sprintf("%s: globs are not allowed (%q)", label, entry))
+			continue
+		}
+		if entry == "." || entry == ".." {
+			res.Errors = append(res.Errors, fmt.Sprintf("%s: invalid executable %q", label, entry))
+			continue
+		}
+		isAbs := filepath.IsAbs(entry)
+		hasSep := strings.ContainsRune(entry, '/') || strings.ContainsRune(entry, filepath.Separator)
+		if !isAbs && hasSep {
+			res.Errors = append(res.Errors, fmt.Sprintf("%s: relative path %q is not allowed (use a bare name or absolute path)", label, entry))
+			continue
+		}
+		allowSet[entry] = true
+
+		if execCfg.Enabled {
+			if _, lookErr := osexec.LookPath(entry); lookErr != nil {
+				if errors.Is(lookErr, osexec.ErrDot) {
+					res.Errors = append(res.Errors, fmt.Sprintf("%s: %q resolves via current directory (exec.ErrDot)", label, entry))
+				} else {
+					res.Warnings = append(res.Warnings, fmt.Sprintf("%s: executable %q could not be resolved: %v", label, entry, lookErr))
+				}
+			}
+		}
+	}
+
+	if len(execCfg.AllowArgs) > 0 {
+		allowArgKeys := make([]string, 0, len(execCfg.AllowArgs))
+		for k := range execCfg.AllowArgs {
+			allowArgKeys = append(allowArgKeys, k)
+		}
+		slices.Sort(allowArgKeys)
+		for _, cmdKey := range allowArgKeys {
+			if !allowSet[cmdKey] {
+				res.Errors = append(res.Errors, fmt.Sprintf("exec.allow_args: key %q is not present in exec.allow", cmdKey))
+			}
+			prefixes := execCfg.AllowArgs[cmdKey]
+			if len(prefixes) == 0 {
+				res.Errors = append(res.Errors, fmt.Sprintf("exec.allow_args[%q]: must specify at least one argv prefix", cmdKey))
+				continue
+			}
+			for pIdx, prefix := range prefixes {
+				if len(prefix) == 0 {
+					res.Errors = append(res.Errors, fmt.Sprintf("exec.allow_args[%q][%d]: prefix must be non-empty", cmdKey, pIdx))
+					continue
+				}
+				for aIdx, arg := range prefix {
+					if strings.ContainsRune(arg, 0) {
+						res.Errors = append(res.Errors, fmt.Sprintf("exec.allow_args[%q][%d][%d]: argument cannot contain NUL byte", cmdKey, pIdx, aIdx))
+					}
+				}
+			}
+		}
+	}
+
+	if len(execCfg.Env) > 0 {
+		envKeys := make([]string, 0, len(execCfg.Env))
+		for k := range execCfg.Env {
+			envKeys = append(envKeys, k)
+		}
+		slices.Sort(envKeys)
+		for _, k := range envKeys {
+			if k == "" || strings.ContainsRune(k, '=') || strings.ContainsRune(k, 0) || strings.ContainsAny(k, "\r\n") ||
+				strings.IndexFunc(k, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) != -1 {
+				res.Errors = append(res.Errors, fmt.Sprintf("exec.env: invalid environment variable name %q", k))
+			}
+			if strings.ContainsRune(execCfg.Env[k], 0) {
+				res.Errors = append(res.Errors, fmt.Sprintf("exec.env[%q]: value cannot contain NUL byte", k))
+			}
+		}
+	}
+
+	if execCfg.Cwd != "" {
+		if strings.ContainsRune(execCfg.Cwd, 0) || strings.ContainsAny(execCfg.Cwd, "\r\n") {
+			res.Errors = append(res.Errors, "exec.cwd: cannot contain NUL or newline characters")
+		} else {
+			info, err := os.Stat(execCfg.Cwd)
+			if err != nil {
+				res.Errors = append(res.Errors, fmt.Sprintf("exec.cwd: %q is not accessible: %v", execCfg.Cwd, err))
+			} else if !info.IsDir() {
+				res.Errors = append(res.Errors, fmt.Sprintf("exec.cwd: %q is not a directory", execCfg.Cwd))
+			}
+		}
+	}
 }
 
 // isWildcardAutoloadPattern reports whether pattern is a plain '*' wildcard glob

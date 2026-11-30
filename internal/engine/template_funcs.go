@@ -28,6 +28,9 @@ func toJSON(v any) (string, error) {
 func fromJSON(str string) (any, error) {
 	var out any
 	if err := json.Unmarshal([]byte(str), &out); err != nil {
+		if strings.Contains(str, ExecPreviewSentinel) {
+			return nil, fmt.Errorf("fromJSON failed in preview mode: cannot parse %s sentinel without executing command: %w", ExecPreviewSentinel, err)
+		}
 		return nil, fmt.Errorf("fromJSON failed: %w", err)
 	}
 	return out, nil
@@ -41,6 +44,9 @@ func toYAML(v any) (string, error) {
 func fromYAML(str string) (any, error) {
 	var out any
 	if err := utils.UnmarshalYAML([]byte(str), &out); err != nil {
+		if strings.Contains(str, ExecPreviewSentinel) {
+			return nil, fmt.Errorf("fromYAML failed in preview mode: cannot parse %s sentinel without executing command: %w", ExecPreviewSentinel, err)
+		}
 		return nil, fmt.Errorf("fromYAML failed: %w", err)
 	}
 	return out, nil

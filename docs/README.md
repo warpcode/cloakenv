@@ -100,7 +100,7 @@ flowchart LR
 | Document | Description |
 |---|---|
 | [Configuration Schema Reference](reference/config-schema.md) | Complete field-by-field specification for `config.yaml` |
-| [Architecture Decision Records](adr/README.md) | Design decisions and supersession history (`ADR-0001` – `ADR-0003`) |
+| [Architecture Decision Records](adr/README.md) | Design decisions and supersession history (`ADR-0001` – `ADR-0004`) |
 | [Technical Plans](plans/README.md) | Feature implementation specifications and status |
 
 ---

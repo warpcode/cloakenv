@@ -38,6 +38,7 @@
   - [OS Keyring (`keyring`)](#os-keyring-keyring)
   - [Transparent Per-Vault Caching (`cache`)](#transparent-per-vault-caching-cache)
 - [Pure Go Template Functions Reference](#pure-go-template-functions-reference)
+- [External command execution (`exec`)](#external-command-execution-exec)
 - [Command Autoloading & Ephemeral File Delivery](#command-autoloading--ephemeral-file-delivery)
 - [Configuration Reference (`config.yaml`)](#configuration-reference-configyaml)
 - [Headless & CI/CD Usage](#headless--cicd-usage)
@@ -411,6 +412,7 @@ All template expressions compile with `.Option("missingkey=error")` and accept o
   - `hasTag "prod" .tags` — Case-insensitive tag membership test
   - `default <fallback> <val...>` — Returns first non-empty value or fallback
   - `coalesce <val...>` — Returns first non-empty string representation
+  - `list <items...>` — Constructs an `[]any` slice for helpers such as `exec`
 - **Serialization & Formatting**:
   - `toEnv` / `toKv` — Formats a map (`map[string]any` or `map[string]string`) as sorted `KEY=VALUE` lines, skipping reserved metadata keys
   - `toJSON` / `toJson` / `json` — Serializes value to compact JSON
@@ -426,8 +428,58 @@ All template expressions compile with `.Option("missingkey=error")` and accept o
   - `values` — Returns values ordered by sorted keys for a map
   - `join <sep> <slice>` — Joins string or any slices
   - `shquote` / `shellQuote` — POSIX single-quote escapes a string
+- **External Command Execution**:
+  - `exec <exe> [args...]` / `exec <slice>` — Executes an opt-in, allowlisted external binary directly with an argv slice (see [External command execution (`exec`)](#external-command-execution-exec))
 
-Unsupported template functions: `get`, `tryGet`, `entry`, `search`, `include`, `includeFile`, `exec`, and `${...}` interpolation are not provided; templates cannot perform ad-hoc vault lookups, read arbitrary files, or spawn subprocesses.
+Unsupported template functions: `get`, `tryGet`, `entry`, `search`, `include`, `includeFile`, and `${...}` interpolation are not provided; templates cannot perform ad-hoc vault lookups or read arbitrary files.
+
+---
+
+## External command execution (`exec`)
+
+`exec` allows templates to retrieve dynamic credentials from allowlisted external CLIs (such as `gh`, `op`, `aws`, or `gcloud`) without invoking a shell. It is **opt-in** and disabled by default (`exec.enabled: false`).
+
+### Configuration
+
+```yaml
+exec:
+  enabled: false            # opt-in; default false
+  timeout: "5s"             # default 5s; maximum 60s
+  max_output_bytes: 1048576 # default 1 MiB; maximum 16 MiB
+  inherit_env: false        # default false (isolated environment)
+  cwd: ""                   # optional working directory (supports ~ expansion)
+  env:
+    PATH: "/usr/local/bin:/usr/bin:/bin"
+    HOME: "/home/user"
+  allow:
+    - "gh"                  # bare name resolved via PATH
+    - "/usr/bin/op"         # absolute path
+  mask_output: true         # add stdout to MaskSecrets during run; default true
+  allow_args:               # optional per-command argv prefixes
+    gh:
+      - ["auth", "token"]
+    op:
+      - ["read"]
+```
+
+### Usage Examples
+
+```gotemplate
+{{ exec "gh" "auth" "token" }}
+{{ exec (list "gh" "auth" "token") }}
+{{ exec .argv }}
+{{ exec "op" "read" (printf "op://%s/%s" .vault .item) }}
+```
+
+- **Argv-only execution**: Every argument is evaluated by Go `text/template` and passed directly via `os/exec.CommandContext` without shell interpretation (`;`, `|`, `&`, `$(...)`, backticks, quotes, and newlines stay single literal argv elements). Trailing `\r\n` and `\n` are trimmed from stdout while preserving internal and leading whitespace; stdout is never re-evaluated as a template.
+- **Allowed contexts**: `templates:` (`driver: template` inline `template:` and `path:` files), `rules:` `type: set` values, `autoload` inline `envs` values, and `autoload` templated `path:` values.
+- **Disallowed contexts**: `query:` predicates, `pass` rules, `match` keys/values, and `set` keys are rejected during validation and runtime.
+- **Environment isolation**: When `inherit_env: false` (default), the child receives only `PATH` (`/usr/local/bin:/usr/bin:/bin` on Unix), `HOME`, and `exec.env`. When `inherit_env: true`, parent variables are inherited while stripping `CLOAKENV_*` and internal token variables (`CACHE_TOKEN`, `CACHE_DISK_TOKEN`, `CACHE_MASTER_KEY`, `KEYRING_TOKEN`, `KEYRING_PASSWORD`, `KEYRING_PASS`).
+- **Preview & validation behaviour**: `config.Validate` and `cloakenv doctor` validate policy and resolve allowlisted binary paths without executing them. `cloakenv inspect` and `cloakenv run --dry-run` never spawn commands; `exec` returns `<REDACTED:exec>` and records a warning (templates that parse stdout with `fromJSON` or `fromYAML` report a clear preview error instead of executing).
+- **Security caveats & trade-offs**:
+  - Binary resolution via `exec.LookPath` and symlink canonicalization rejects `exec.ErrDot` and relative paths, but remains subject to standard OS TOCTOU if allowlisted directories are writable by untrusted users.
+  - `mask_output: true` (default) registers the full trimmed `exec` stdout string in the child stream masker (`MaskSecrets`) — extracted sub-values from JSON/YAML are masked when emitted as resolved env or template values — at the cost of potential over-masking if a binary returns common words; set `mask_output: false` to opt out.
+  - Identical `(resolvedPath, args...)` calls are memoized per resolution session; audit logs record `exec://<basename>` with `SUCCESS`/`ERROR`/`DENIED` and never record arguments or output.
 
 ---
 

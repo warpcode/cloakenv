@@ -3,6 +3,9 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -270,5 +273,122 @@ func TestInspectRunRedactsShortAndTransformedSecretsInPath(t *testing.T) {
 				t.Errorf("format=%s expected %q in output:\n%s", format, runner.RedactedPlaceholder, out)
 			}
 		})
+	}
+}
+
+func TestInspect_ExecPreviewNeverExecutesAndEmitsWarnings(t *testing.T) {
+	tempDir := t.TempDir()
+	markerFile := filepath.Join(tempDir, "exec-ran.txt")
+	counterName := "counter-cli"
+	if runtime.GOOS == "windows" {
+		counterName += ".exe"
+	}
+	counterBin := filepath.Join(tempDir, counterName)
+	if err := os.WriteFile(counterBin, []byte("#!/bin/sh\necho ran >> "+markerFile+"\necho real-secret-token\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("SEED_VAR", "seed")
+	cfg := &config.Config{
+		Exec: config.ExecConfig{
+			Enabled: true,
+			Allow:   []string{counterBin},
+		},
+		Envs: map[string][]config.VaultSourceConfig{
+			"exec_env": {
+				{
+					Vault: "env",
+					Rules: []config.RuleConfig{
+						{Type: "pass", Include: []string{"SEED_VAR"}},
+						{Type: "set", Values: map[string]string{
+							"CLI_TOKEN": `{{ exec "` + filepath.ToSlash(counterBin) + `" "arg1" }}`,
+						}},
+					},
+				},
+			},
+		},
+		Templates: map[string]config.TemplateConfig{
+			"exec_tpl": {
+				Driver:   "template",
+				Template: `token={{ exec "` + filepath.ToSlash(counterBin) + `" "arg1" }}`,
+			},
+			"exec_json_tpl": {
+				Driver:   "template",
+				Template: `{{ (exec "` + filepath.ToSlash(counterBin) + `" "arg1" | fromJSON).tok }}`,
+			},
+		},
+		Autoload: []config.AutoloadRule{
+			{
+				Match: "^myexecapp$",
+				Envs: []config.AutoloadEnvItem{
+					config.NamedEnvItem("exec_env"),
+					config.InlineEnvItem(map[string]string{
+						"INLINE_CLI": `{{ exec "` + filepath.ToSlash(counterBin) + `" "arg1" }}`,
+					}),
+				},
+				Templates: []config.AutoloadTemplateConfig{
+					{Template: "exec_tpl", Env: "TPL_ENV"},
+				},
+			},
+		},
+	}
+	cfg.CompileAutoloadRules()
+
+	t.Run("inspect env never executes exec and records warning", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if code := Inspect([]string{"env", "exec_env", "-o", "json"}, cfg, &stdout, &stderr); code != 0 {
+			t.Fatalf("Inspect env failed (%d): %s", code, stderr.String())
+		}
+		var rep InspectEnvReport
+		if err := json.Unmarshal(stdout.Bytes(), &rep); err != nil {
+			t.Fatal(err)
+		}
+		if rep.Env["CLI_TOKEN"] != runner.RedactedPlaceholder {
+			t.Fatalf("CLI_TOKEN = %q, want %q", rep.Env["CLI_TOKEN"], runner.RedactedPlaceholder)
+		}
+		if len(rep.Warnings) == 0 || !strings.Contains(rep.Warnings[0], "<REDACTED:exec>") {
+			t.Fatalf("expected preview warning in InspectEnvReport, got %v", rep.Warnings)
+		}
+	})
+
+	t.Run("inspect template never executes exec and records warning", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if code := Inspect([]string{"template", "exec_tpl"}, cfg, &stdout, &stderr); code != 0 {
+			t.Fatalf("Inspect template failed (%d): %s", code, stderr.String())
+		}
+		if !strings.Contains(stdout.String(), "Warnings:") || !strings.Contains(stdout.String(), "<REDACTED:exec>") {
+			t.Fatalf("expected preview warning in inspect template output:\n%s", stdout.String())
+		}
+	})
+
+	t.Run("inspect template with fromJSON fails with clear preview error without executing", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if code := Inspect([]string{"template", "exec_json_tpl"}, cfg, &stdout, &stderr); code == 0 {
+			t.Fatalf("expected non-zero exit for fromJSON on preview sentinel")
+		}
+		if !strings.Contains(stderr.String(), "preview mode") {
+			t.Fatalf("expected preview error message, got: %s", stderr.String())
+		}
+	})
+
+	t.Run("inspect run never executes exec and records warning", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if code := Inspect([]string{"run", "-o", "json", "--", "myexecapp"}, cfg, &stdout, &stderr); code != 0 {
+			t.Fatalf("Inspect run failed (%d): %s", code, stderr.String())
+		}
+		var rep InspectRunReport
+		if err := json.Unmarshal(stdout.Bytes(), &rep); err != nil {
+			t.Fatal(err)
+		}
+		if rep.Env["INLINE_CLI"] != runner.RedactedPlaceholder || rep.Env["CLI_TOKEN"] != runner.RedactedPlaceholder {
+			t.Fatalf("unexpected redacted env: %+v", rep.Env)
+		}
+		if len(rep.Warnings) == 0 {
+			t.Fatalf("expected preview warnings in InspectRunReport")
+		}
+	})
+
+	if _, err := os.Stat(markerFile); err == nil {
+		t.Fatalf("SECURITY VIOLATION: inspect executed external exec binary!")
 	}
 }

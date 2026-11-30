@@ -75,6 +75,11 @@ func (re *RuleEngine) Apply(entry map[string]any, rules []config.RuleConfig, def
 // ApplyWithTrace executes rules identically to Apply and also returns key-level rule traces
 // without recording plaintext secret values.
 func (re *RuleEngine) ApplyWithTrace(entry map[string]any, rules []config.RuleConfig, defaultKeyFormat string) (map[string]string, []RuleTrace, error) {
+	return re.ApplyWithTraceWithSession(nil, entry, rules, defaultKeyFormat)
+}
+
+// ApplyWithTraceWithSession executes rules using the provided per-resolution TemplateSession.
+func (re *RuleEngine) ApplyWithTraceWithSession(session *TemplateSession, entry map[string]any, rules []config.RuleConfig, defaultKeyFormat string) (map[string]string, []RuleTrace, error) {
 	effectiveRules := rules
 	if len(effectiveRules) == 0 {
 		effectiveRules = []config.RuleConfig{{
@@ -99,13 +104,13 @@ func (re *RuleEngine) ApplyWithTrace(entry map[string]any, rules []config.RuleCo
 			}
 		case "match":
 			var err error
-			added, err = re.applyMatch(entry, sortedEntryKeys, rule, out)
+			added, err = re.applyMatchWithSession(session, entry, sortedEntryKeys, rule, out)
 			if err != nil {
 				return nil, nil, fmt.Errorf("rule #%d (match): %w", idx+1, err)
 			}
 		case "set":
 			var err error
-			added, err = re.applySet(entry, rule, out)
+			added, err = re.applySetWithSession(session, entry, rule, out)
 			if err != nil {
 				return nil, nil, fmt.Errorf("rule #%d (set): %w", idx+1, err)
 			}
@@ -123,6 +128,17 @@ func (re *RuleEngine) ApplyWithTrace(entry map[string]any, rules []config.RuleCo
 }
 
 func (re *RuleEngine) applyPass(entry map[string]any, sortedKeys []string, rule config.RuleConfig, defaultKeyFormat string, out map[string]string) ([]string, error) {
+	for _, pattern := range rule.Include {
+		if strings.Contains(pattern, "{{") && templateUsesExec(pattern) {
+			return nil, fmt.Errorf("exec is not allowed in pass rule context")
+		}
+	}
+	for _, pattern := range rule.Exclude {
+		if strings.Contains(pattern, "{{") && templateUsesExec(pattern) {
+			return nil, fmt.Errorf("exec is not allowed in pass rule context")
+		}
+	}
+
 	keyFmt := rule.KeyFormat
 	if keyFmt == "" {
 		keyFmt = defaultKeyFormat
@@ -192,7 +208,7 @@ func (re *RuleEngine) applyPass(entry map[string]any, sortedKeys []string, rule 
 	return added, nil
 }
 
-func (re *RuleEngine) applyMatch(entry map[string]any, sortedKeys []string, rule config.RuleConfig, out map[string]string) ([]string, error) {
+func (re *RuleEngine) applyMatchWithSession(session *TemplateSession, entry map[string]any, sortedKeys []string, rule config.RuleConfig, out map[string]string) ([]string, error) {
 	keyRe := rule.CompiledMatch
 	if keyRe == nil && rule.Match != "" {
 		var err error
@@ -214,6 +230,28 @@ func (re *RuleEngine) applyMatch(entry map[string]any, sortedKeys []string, rule
 	}
 	if rule.Key == "" {
 		return nil, fmt.Errorf("match rule missing required 'key'")
+	}
+	if strings.Contains(rule.Key, "{{") {
+		capCount := 1
+		if keyRe != nil {
+			capCount = keyRe.NumSubexp() + 1
+		} else if valRe != nil {
+			capCount = valRe.NumSubexp() + 1
+		}
+		if templateUsesExec(config.RewriteCapturePlaceholdersForTemplate(rule.Key, capCount)) {
+			return nil, fmt.Errorf("exec is not allowed in match key context")
+		}
+	}
+	if strings.Contains(rule.Value, "{{") {
+		capCount := 1
+		if valRe != nil {
+			capCount = valRe.NumSubexp() + 1
+		} else if keyRe != nil {
+			capCount = keyRe.NumSubexp() + 1
+		}
+		if templateUsesExec(config.RewriteCapturePlaceholdersForTemplate(rule.Value, capCount)) {
+			return nil, fmt.Errorf("exec is not allowed in match value context")
+		}
 	}
 
 	outputSnap := maps.Clone(out)
@@ -247,7 +285,7 @@ func (re *RuleEngine) applyMatch(entry map[string]any, sortedKeys []string, rule
 		if len(keyPrimaryCaps) == 0 {
 			keyPrimaryCaps = valCaps
 		}
-		targetKey, err := re.evalMatchExpr("match.key", rule.Key, keyPrimaryCaps, ctx)
+		targetKey, err := re.evalMatchExprWithSession(session, "match.key", rule.Key, keyPrimaryCaps, ctx, "match key")
 		if err != nil {
 			return nil, err
 		}
@@ -261,7 +299,7 @@ func (re *RuleEngine) applyMatch(entry map[string]any, sortedKeys []string, rule
 			if len(valPrimaryCaps) == 0 {
 				valPrimaryCaps = keyCaps
 			}
-			targetVal, err = re.evalMatchExpr("match.value", rule.Value, valPrimaryCaps, ctx)
+			targetVal, err = re.evalMatchExprWithSession(session, "match.value", rule.Value, valPrimaryCaps, ctx, "match value")
 			if err != nil {
 				return nil, err
 			}
@@ -273,7 +311,7 @@ func (re *RuleEngine) applyMatch(entry map[string]any, sortedKeys []string, rule
 	return added, nil
 }
 
-func (re *RuleEngine) applySet(entry map[string]any, rule config.RuleConfig, out map[string]string) ([]string, error) {
+func (re *RuleEngine) applySetWithSession(session *TemplateSession, entry map[string]any, rule config.RuleConfig, out map[string]string) ([]string, error) {
 	if len(rule.Values) == 0 {
 		return nil, nil
 	}
@@ -292,7 +330,7 @@ func (re *RuleEngine) applySet(entry map[string]any, rule config.RuleConfig, out
 		targetKey := rawKey
 		var err error
 		if strings.Contains(targetKey, "{{") {
-			targetKey, err = re.evalTemplate("set.key", targetKey, ctx)
+			targetKey, err = re.evalTemplateWithOptions(session, "set.key", targetKey, ctx, false, "set key")
 			if err != nil {
 				return nil, err
 			}
@@ -303,7 +341,7 @@ func (re *RuleEngine) applySet(entry map[string]any, rule config.RuleConfig, out
 
 		targetVal := rawVal
 		if strings.Contains(targetVal, "{{") {
-			targetVal, err = re.evalTemplate("set.value", targetVal, ctx)
+			targetVal, err = re.evalTemplateWithOptions(session, "set.value", targetVal, ctx, true, "set value")
 			if err != nil {
 				return nil, err
 			}
@@ -315,10 +353,10 @@ func (re *RuleEngine) applySet(entry map[string]any, rule config.RuleConfig, out
 	return added, nil
 }
 
-// evalMatchExpr evaluates a match rule's key or value expression without exposing
+// evalMatchExprWithSession evaluates a match rule's key or value expression without exposing
 // captured runtime strings to Go text/template parsing (preventing template injection
 // and parse failures when captured values contain literal "{{").
-func (re *RuleEngine) evalMatchExpr(name, expr string, caps []string, ctx map[string]any) (string, error) {
+func (re *RuleEngine) evalMatchExprWithSession(session *TemplateSession, name, expr string, caps []string, ctx map[string]any, execContextLabel string) (string, error) {
 	if !strings.Contains(expr, "{{") {
 		return expandCaptureGroups(expr, caps), nil
 	}
@@ -327,13 +365,37 @@ func (re *RuleEngine) evalMatchExpr(name, expr string, caps []string, ctx map[st
 	exprCtx["captures"] = caps
 	exprCtx["__captures"] = caps
 	safeTmpl := config.RewriteCapturePlaceholdersForTemplate(expr, len(caps))
-	return re.evalTemplate(name, safeTmpl, exprCtx)
+	return re.evalTemplateWithOptions(session, name, safeTmpl, exprCtx, false, execContextLabel)
 }
 
 func (re *RuleEngine) evalTemplate(name, tmplStr string, ctx map[string]any) (string, error) {
-	t, err := texttemplate.New(name).Funcs(re.funcs).Option("missingkey=error").Parse(tmplStr)
+	return re.evalTemplateWithOptions(nil, name, tmplStr, ctx, true, "template")
+}
+
+func (re *RuleEngine) evalTemplateWithSession(session *TemplateSession, name, tmplStr string, ctx map[string]any) (string, error) {
+	return re.evalTemplateWithOptions(session, name, tmplStr, ctx, true, "template")
+}
+
+func (re *RuleEngine) evalTemplateWithOptions(session *TemplateSession, name, tmplStr string, ctx map[string]any, allowExec bool, execContextLabel string) (string, error) {
+	var funcs texttemplate.FuncMap
+	switch {
+	case session != nil:
+		funcs = session.Funcs(allowExec, execContextLabel)
+	case !allowExec:
+		funcs = ruleTemplateFuncs()
+		funcs["exec"] = func(args ...any) (string, error) {
+			return "", fmt.Errorf("exec is not allowed in %s context", execContextLabel)
+		}
+	default:
+		funcs = re.funcs
+	}
+
+	t, err := texttemplate.New(name).Funcs(funcs).Option("missingkey=error").Parse(tmplStr)
 	if err != nil {
 		return "", fmt.Errorf("failed to parse template in %s: %w", name, err)
+	}
+	if !allowExec && config.TemplateUsesFunc(t, "exec") {
+		return "", fmt.Errorf("failed to parse template in %s: exec is not allowed in %s context", name, execContextLabel)
 	}
 	buf := bufPool.Get().(*bytes.Buffer)
 	buf.Reset()
@@ -350,6 +412,14 @@ func (re *RuleEngine) evalTemplate(name, tmplStr string, ctx map[string]any) (st
 		return "", fmt.Errorf("failed to execute template in %s: %w", name, err)
 	}
 	return buf.String(), nil
+}
+
+func templateUsesExec(tmplStr string) bool {
+	t, err := texttemplate.New("check").Funcs(ruleTemplateFuncs()).Parse(tmplStr)
+	if err != nil {
+		return false
+	}
+	return config.TemplateUsesFunc(t, "exec")
 }
 
 func makeRuleTemplateContext(entry map[string]any, output map[string]string) map[string]any {
@@ -459,6 +529,7 @@ func ruleTemplateFuncs() texttemplate.FuncMap {
 		"hasTag":     hasTagFunc,
 		"default":    templateDefault,
 		"coalesce":   templateCoalesce,
+		"list":       func(items ...any) []any { return items },
 		"toJSON":     toJSON,
 		"toJson":     toJSON,
 		"json":       toJSON,
@@ -478,6 +549,9 @@ func ruleTemplateFuncs() texttemplate.FuncMap {
 		"kebab":      func(s string) string { return utils.FormatKeyWithFormat(s, utils.KeyFormatKebab) },
 		"shquote":    shquote,
 		"shellQuote": shquote,
+		"exec": func(args ...any) (string, error) {
+			return "", fmt.Errorf("exec is disabled (set exec.enabled: true to allow)")
+		},
 		"keys": func(m any) ([]string, error) {
 			if m == nil {
 				return []string{}, nil

@@ -51,7 +51,7 @@ Each line is a JSON object (`audit.Event`):
 | Field | Type | Description |
 |---|---|---|
 | `timestamp` | `string` | UTC RFC3339Nano timestamp. |
-| `uri` | `string` | Vault URI accessed (e.g., `work://`). |
+| `uri` | `string` | Target URI accessed (e.g., `work://` or `exec://gh`). |
 | `target` | `string` | Target vault URI. |
 | `caller` | `string` | Basename of invoking binary (`os.Args[0]`). |
 | `pid` | `int` | Process ID. |
