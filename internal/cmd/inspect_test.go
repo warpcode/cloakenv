@@ -392,3 +392,129 @@ func TestInspect_ExecPreviewNeverExecutesAndEmitsWarnings(t *testing.T) {
 		t.Fatalf("SECURITY VIOLATION: inspect executed external exec binary!")
 	}
 }
+
+func TestInspect_DynamicRefsTraceViaAndRedaction(t *testing.T) {
+	t.Setenv("DYN_API_SECRET", "sk-dynamic-secret-value-498")
+	t.Setenv("DYN_DB_PASS", "db-dynamic-pass-498")
+
+	tempDir := t.TempDir()
+	counterBin := filepath.Join(tempDir, "dyn-helper")
+	markerFile := filepath.Join(tempDir, "dyn-exec-marker")
+	if err := os.WriteFile(counterBin, []byte("#!/bin/sh\ntouch "+markerFile+"\necho leaked-exec-token\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &config.Config{
+		Exec: config.ExecConfig{
+			Enabled: true,
+			Allow:   []string{counterBin},
+		},
+		Templating: config.TemplatingConfig{
+			DynamicRefs: config.DynamicRefsConfig{
+				Enabled: true,
+				Allow: config.DynamicRefsAllowConfig{
+					Envs:      []string{"dyn_env"},
+					Templates: []string{"base_json"},
+					Vaults:    []string{"env"},
+				},
+			},
+		},
+		Envs: map[string][]config.VaultSourceConfig{
+			"dyn_env": {{
+				Vault: "env",
+				Rules: []config.RuleConfig{{Type: "pass", Include: []string{"DYN_API_SECRET"}}},
+			}},
+		},
+		Templates: map[string]config.TemplateConfig{
+			"base_json": {
+				Driver: "template",
+				Vaults: []config.VaultSourceConfig{{
+					Vault: "env",
+					Rules: []config.RuleConfig{{Type: "pass", Include: []string{"DYN_DB_PASS"}}},
+				}},
+				Template: `{"db": "{{ (index .entries 0).DYN_DB_PASS }}", "cli": "{{ exec "` + filepath.ToSlash(counterBin) + `" }}"}`,
+			},
+			"main_tpl": {
+				Driver:   "template",
+				Template: `{{ (resolveEnv "dyn_env").DYN_API_SECRET }}|{{ (index (resolveVault "env") 0).DYN_DB_PASS }}|{{ resolveTemplate "base_json" }}`,
+			},
+		},
+		Autoload: []config.AutoloadRule{{
+			Match: "^dynapp$",
+			Envs:  []config.AutoloadEnvItem{config.NamedEnvItem("dyn_env")},
+			Templates: []config.AutoloadTemplateConfig{{
+				Template: "main_tpl",
+				Env:      "MAIN_CFG",
+			}},
+		}},
+	}
+	cfg.CompileAutoloadRules()
+
+	secrets := []string{"sk-dynamic-secret-value-498", "db-dynamic-pass-498", "leaked-exec-token"}
+	assertRedacted := func(t *testing.T, out string) {
+		t.Helper()
+		for _, sec := range secrets {
+			if strings.Contains(out, sec) {
+				t.Fatalf("SECURITY LEAK: inspect output contained secret %q:\n%s", sec, out)
+			}
+		}
+	}
+
+	t.Run("inspect template json and text show ResolutionTrace and Via without leaks", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if code := Inspect([]string{"template", "main_tpl", "-o", "json"}, cfg, &stdout, &stderr); code != 0 {
+			t.Fatalf("Inspect template json failed (%d): %s", code, stderr.String())
+		}
+		assertRedacted(t, stdout.String())
+
+		var rep InspectTemplateReport
+		if err := json.Unmarshal(stdout.Bytes(), &rep); err != nil {
+			t.Fatal(err)
+		}
+		if len(rep.ResolutionTrace) != 3 {
+			t.Fatalf("expected 3 resolution trace steps, got %+v", rep.ResolutionTrace)
+		}
+		hasViaBase := false
+		for _, s := range rep.Sources {
+			if s.Via == `template "base_json"` {
+				hasViaBase = true
+			}
+		}
+		if !hasViaBase {
+			t.Fatalf("expected Sources entry with Via='template \"base_json\"', got %+v", rep.Sources)
+		}
+		if len(rep.Warnings) == 0 || !strings.Contains(rep.Warnings[0], "<REDACTED:exec>") {
+			t.Fatalf("expected preview exec warning from nested template, got %v", rep.Warnings)
+		}
+
+		stdout.Reset()
+		stderr.Reset()
+		if code := Inspect([]string{"template", "main_tpl"}, cfg, &stdout, &stderr); code != 0 {
+			t.Fatalf("Inspect template text failed (%d): %s", code, stderr.String())
+		}
+		out := stdout.String()
+		assertRedacted(t, out)
+		if !strings.Contains(out, "Resolution trace:") || !strings.Contains(out, `via=template "base_json"`) {
+			t.Fatalf("expected Resolution trace and via label in text output:\n%s", out)
+		}
+	})
+
+	t.Run("inspect run json includes ResolutionTrace and Sources", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if code := Inspect([]string{"run", "-o", "json", "--", "dynapp"}, cfg, &stdout, &stderr); code != 0 {
+			t.Fatalf("Inspect run failed (%d): %s", code, stderr.String())
+		}
+		assertRedacted(t, stdout.String())
+		var rep InspectRunReport
+		if err := json.Unmarshal(stdout.Bytes(), &rep); err != nil {
+			t.Fatal(err)
+		}
+		if len(rep.ResolutionTrace) != 3 {
+			t.Fatalf("expected 3 trace steps in inspect run, got %+v", rep.ResolutionTrace)
+		}
+	})
+
+	if _, err := os.Stat(markerFile); err == nil {
+		t.Fatalf("SECURITY VIOLATION: inspect executed nested exec binary!")
+	}
+}

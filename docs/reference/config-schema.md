@@ -19,6 +19,7 @@ By default, `cloakenv` loads `~/.config/cloakenv/config.yaml`. Override this pat
 | `keyring` | `KeyringConfig` | OS keyring namespace (`prefix`, `isolate`). |
 | `audit` | `AuditConfig` | Non-secret structured access logging (`enabled`, `log_path`, `format`). |
 | `exec` | `ExecConfig` | Opt-in allowlisted external command policy (`enabled`, `timeout`, `max_output_bytes`, `inherit_env`, `cwd`, `env`, `allow`, `mask_output`, `allow_args`). |
+| `templating` | `TemplatingConfig` | Template resolution policy (`dynamic_refs`: `enabled`, `allow.{envs,templates,vaults}`, `max_depth`). |
 | `vaults` | `map[string]VaultConfig` | Named read-only secret backends (`keepass`, `pass`, `vault`, `env`, `keyring`). |
 | `envs` | `map[string][]VaultSourceConfig` | Named flat environment variable pipelines. |
 | `templates` | `map[string]TemplateConfig` | Named template/artifact generators (`template`, `json`, `yaml`, `dotenv`). |
@@ -51,6 +52,15 @@ exec:
   allow: []              # Required non-empty list of bare names or absolute paths when enabled
   mask_output: true      # Default: true (register stdout in MaskSecrets)
   allow_args: {}         # Optional per-command argv prefixes: map[string][][]string
+
+templating:
+  dynamic_refs:
+    enabled: false       # Opt-in; default: false (default-deny)
+    allow:
+      envs: []           # Exact configured env names or ["*"]
+      templates: []      # Exact configured template names or ["*"]
+      vaults: []         # Exact configured vault names ("env", "keyring", or vaults:*) or ["*"]
+    max_depth: 32        # Default: 32; range: 1..128
 ```
 
 ---
@@ -105,7 +115,7 @@ exec:
 |---|---|---|
 | `driver` | `string` | `"template"` (default), `"json"`, `"yaml"`, or `"dotenv"`. |
 | `template` | `string` | Inline Go `text/template` (`driver: template` only; mutually exclusive with `path`). |
-| `path` | `string` | Path to Go `text/template` file (`driver: template` only; mutually exclusive with `template`). |
+| `path` | `string` | Path to Go `text/template` file (`driver: template` only; mutually exclusive with `template`). Normalized at `config.Load` and read lazily on first render (validated eagerly by `config.Validate` and `cloakenv doctor`). |
 | `from_env` | `string` | Name of an `envs:` entry to seed (`driver: dotenv` only). |
 | `vaults` | `[]VaultSourceConfig` | Vault sources producing `.entries` (`[]map[string]string`). |
 

@@ -75,6 +75,7 @@ func NewOrchestrator(cfg *config.Config) (*Orchestrator, error) {
 	envsBuilder.auditLogger = auditLogger
 	templatesRenderer := NewTemplatesRendererWithFetcher(cfg, fetcher, ruleEngine, envsBuilder)
 	templatesRenderer.auditLogger = auditLogger
+	envsBuilder.templates = templatesRenderer
 	envBuilder := NewEnvBuilder(cfg, envsBuilder, templatesRenderer, ruleEngine)
 	envBuilder.auditLogger = auditLogger
 
@@ -228,10 +229,30 @@ func (o *Orchestrator) TemplatesRenderer() *TemplatesRenderer {
 }
 
 // NewTemplateSession constructs a per-resolution TemplateSession bound to the
-// orchestrator's exec policy and audit logger.
+// orchestrator's exec policy, dynamic ref resolver, and audit logger.
 func (o *Orchestrator) NewTemplateSession(ctx context.Context, preview bool) *TemplateSession {
 	if o == nil {
 		return NewTemplateSession(ctx, nil, preview, nil)
 	}
-	return NewTemplateSession(ctx, newExecRunnerFromConfig(o.config), preview, o.auditLogger)
+	s := NewTemplateSession(ctx, newExecRunnerFromConfig(o.config), preview, o.auditLogger)
+	var fetcher VaultEntryFetcher
+	var rules *RuleEngine
+	if o.envsBuilder != nil {
+		fetcher = o.envsBuilder.fetcher
+		rules = o.envsBuilder.rules
+	}
+	if fetcher == nil && o.templatesRenderer != nil {
+		fetcher = o.templatesRenderer.fetcher
+	}
+	if rules == nil && o.templatesRenderer != nil {
+		rules = o.templatesRenderer.rules
+	}
+	s.bindBackend(dynamicRefBackend{
+		cfg:       o.config,
+		fetcher:   fetcher,
+		rules:     rules,
+		envs:      o.envsBuilder,
+		templates: o.templatesRenderer,
+	})
+	return s
 }

@@ -3,7 +3,7 @@
 All template expressions in `query:`, `rules:`, `templates:`, and `autoload:` execute via Go's standard library `text/template` with `.Option("missingkey=error")` and a curated `FuncMap`.
 
 > [!IMPORTANT]
-> Unsupported functions (`get`, `tryGet`, `entry`, `search`, `include`, `includeFile`) and `${...}` interpolation are not provided. External command execution is exclusively available through the opt-in, allowlisted [`exec`](../../README.md#external-command-execution-exec) function in allowed contexts (`templates:`, `set` values, and `autoload` inline env/`path:` templates) and is rejected in `query:`, `pass`, `match` key/value, and `set` key contexts.
+> Unsupported functions (`get`, `tryGet`, `entry`, `search`, `include`, `includeFile`) and `${...}` interpolation are not provided. External command execution is exclusively available through the opt-in, allowlisted [`exec`](../../README.md#external-command-execution-exec) function, and dynamic resource composition is exclusively available through the opt-in, allowlisted [`resolveEnv`, `resolveVault`, and `resolveTemplate`](../../README.md#dynamic-template-references) functions in allowed contexts (`templates:`, `set` values, and `autoload` inline env/`path:` templates). All four are rejected in `query:`, `pass`, `match` key/value, and `set` key contexts.
 
 ---
 
@@ -60,3 +60,13 @@ All template expressions in `query:`, `rules:`, `templates:`, and `autoload:` ex
 | Function | Signature | Description & Example |
 |---|---|---|
 | `exec` | `exec <exe> [args...]` / `exec <slice>` | Executes an allowlisted binary directly with an argv slice (no shell) when `exec.enabled: true`, returning trimmed stdout (`\r\n`/`\n` stripped). Preview modes (`inspect`, `run --dry-run`) return `<REDACTED:exec>` without executing.<br>`{{ exec "gh" "auth" "token" }}` |
+
+---
+
+## Dynamic Template References
+
+| Function | Signature | Description & Example |
+|---|---|---|
+| `resolveEnv` | `resolveEnv <name>` | Lazily resolves a named `envs:` pipeline and returns its post-rules `map[string]string`. Requires `templating.dynamic_refs.enabled: true` and allowlisting in `allow.envs`.<br>``{{ $e := resolveEnv "app_env" }}{{ $e.API_KEY }}`` |
+| `resolveVault` | `resolveVault <name> [query]` | Lazily fetches raw `[]map[string]any` entries from an allowlisted vault (no `envs:` or `templates:` rules applied), optionally filtered by a pure Go `text/template` boolean `query`.<br>``{{ resolveVault "work" `{{ hasTag "prod" .tags }}` }}`` |
+| `resolveTemplate` | `resolveTemplate <name>` | Lazily renders a named `templates:` generator (`template`, `json`, `yaml`, or `dotenv`) and returns its string output. Requires allowlisting in `allow.templates`.<br>`{{ resolveTemplate "base_json" }}` |

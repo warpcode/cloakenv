@@ -634,35 +634,44 @@ templates:
 	}
 
 	fileTmpl, ok := cfg.Templates["file_tmpl"]
-	if !ok || fileTmpl.Template != fileContent {
-		t.Errorf("unexpected file_tmpl: %+v", fileTmpl)
+	if !ok || fileTmpl.Template != "" || fileTmpl.Path != tmplPath {
+		t.Errorf("expected lazy file_tmpl with normalized path and empty Template on Load, got: %+v", fileTmpl)
 	}
 
 	cleanedTmpl, ok := cfg.Templates["cleaned_tmpl"]
-	if !ok || cleanedTmpl.Template != fileContent {
-		t.Errorf("unexpected cleaned_tmpl: %+v", cleanedTmpl)
+	if !ok || cleanedTmpl.Template != "" {
+		t.Errorf("expected lazy cleaned_tmpl with empty Template on Load, got: %+v", cleanedTmpl)
 	}
 	expectedCleanedPath := filepath.Join(tempDir, "templates", "model.tmpl")
 	if cleanedTmpl.Path != expectedCleanedPath {
 		t.Errorf("unexpected cleaned_tmpl.Path: got %q, want %q", cleanedTmpl.Path, expectedCleanedPath)
 	}
 
-	// Test non-existent template path
-	invalidYaml := `
+	// Missing template path must NOT fail during config.Load (read happens lazily at render/Validate).
+	missingYaml := `
 templates:
   missing_file:
     path: "templates/does_not_exist.tmpl"
 `
-	invalidConfigPath := filepath.Join(tempDir, "invalid_tmpl.yaml")
-	if err := os.WriteFile(invalidConfigPath, []byte(invalidYaml), 0644); err != nil {
-		t.Fatalf("failed to write invalid_tmpl.yaml: %v", err)
+	missingConfigPath := filepath.Join(tempDir, "missing_tmpl.yaml")
+	if err := os.WriteFile(missingConfigPath, []byte(missingYaml), 0644); err != nil {
+		t.Fatalf("failed to write missing_tmpl.yaml: %v", err)
 	}
-	_, err = Load(invalidConfigPath)
-	if err == nil {
-		t.Fatal("expected error for non-existent template file path, got nil")
+	missingCfg, err := Load(missingConfigPath)
+	if err != nil {
+		t.Fatalf("expected config.Load to defer missing template path read, got error: %v", err)
 	}
-	if !strings.Contains(err.Error(), "failed to read path") {
-		t.Errorf("expected error message to contain 'failed to read path', got: %v", err)
+	if gotPath := missingCfg.Templates["missing_file"].Path; gotPath != filepath.Join(tempDir, "templates", "does_not_exist.tmpl") {
+		t.Errorf("unexpected normalized missing_file.Path: %q", gotPath)
+	}
+
+	// Validate must still detect missing template file paths.
+	valRes, err := Validate(missingConfigPath, true)
+	if err != nil {
+		t.Fatalf("Validate error: %v", err)
+	}
+	if valRes.IsValid() || !strings.Contains(strings.Join(valRes.Errors, "\n"), "file does not exist") {
+		t.Errorf("expected Validate to report missing template file, got errors: %v", valRes.Errors)
 	}
 }
 

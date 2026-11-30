@@ -35,6 +35,16 @@ audit:
 #     op:
 #       - ["read"]
 
+# Lazy dynamic template reference policy for `resolveEnv`, `resolveVault`, `resolveTemplate`
+# templating:
+#   dynamic_refs:
+#     enabled: false                             # Opt-in; default false (default-deny)
+#     allow:
+#       envs: ["app_env"]                        # Exact env names or ["*"]
+#       templates: ["service_json"]              # Exact template names or ["*"]
+#       vaults: ["work", "env"]                  # Exact vault names or ["*"]
+#     max_depth: 32                              # Default 32; range 1..128
+
 # Configured read-only vaults (pure retrieval backends; env and keyring are also available implicitly)
 vaults:
   work:

@@ -63,9 +63,11 @@ Equivalently, run `make verify` to execute this pipeline. Run `make agents-check
 - **Declarative `RuleEngine` Pipeline**:
   All filtering, key remapping, formatting, and value transformation happen in `internal/engine/rules.go` (`pass`, `match`, `set` with last-rule-wins semantics and reserved metadata key protection) and `internal/engine/output_pipeline.go` (`EnvsBuilder`, `TemplatesRenderer`), never inside provider wrappers.
 - **Unified Pure Go Templating**:
-  Templates evaluate Go `text/template` with `.Option("missingkey=error")` and helper functions (`hasTag`, `default`, `coalesce`, `list`, `toEnv`, `toKv`, `toJSON`, `toJson`, `json`, `fromJSON`, `fromJson`, `toYAML`, `toYaml`, `yaml`, `fromYAML`, `fromYaml`, `upper`, `lower`, `env`, `snake`, `kebab`, `keys`, `values`, `join`, `shquote`, `shellQuote`, `exec`). Unsupported functions (`get`, `tryGet`, `entry`, `search`, `include`, `includeFile`) and `${...}` interpolation are not registered.
+  Templates evaluate Go `text/template` with `.Option("missingkey=error")` and helper functions (`hasTag`, `default`, `coalesce`, `list`, `toEnv`, `toKv`, `toJSON`, `toJson`, `json`, `fromJSON`, `fromJson`, `toYAML`, `toYaml`, `yaml`, `fromYAML`, `fromYaml`, `upper`, `lower`, `env`, `snake`, `kebab`, `keys`, `values`, `join`, `shquote`, `shellQuote`, `exec`, `resolveEnv`, `resolveVault`, `resolveTemplate`). Unsupported functions (`get`, `tryGet`, `entry`, `search`, `include`, `includeFile`) and `${...}` interpolation are not registered.
 - **Secure `exec` Execution Invariant**:
   `exec` is argv-only, allowlisted, timeout-bound, audited (`exec://<basename>`), and never re-templated. It is opt-in (`exec.enabled: true`), non-executing in preview modes (`inspect`, `run --dry-run`), and rejected in `query:`, `pass`, `match`, and `set` key contexts.
+- **Lazy Dynamic Template Reference Invariant**:
+  `resolveEnv`, `resolveVault`, and `resolveTemplate` are opt-in (`templating.dynamic_refs.enabled: false` default-deny) with per-kind exact-name allowlists (`"*"` explicit opt-in), pure `query:` predicates (rejecting `exec` and resolvers), lazy on-demand resolution (including deferred `templates.*.path` reads during `config.Load`), per-session memoization (including errors, cleared on session close with no global cross-run cache), `ResolveStack` cycle and depth detection (default `32`, max `128`), and strictly secret-free errors, traces, and `Via` labels.
 - **Zero-Leak CLI & Verbatim Child Command Pass-Through**:
   The CLI exposes only `run`, `inspect` (unconditional `<REDACTED>`), `auth`, `doctor`, `cache`, `completion`, `version`, and `internal`. Child command arguments in `BuildEnvForCommand` pass through completely verbatim without template evaluation or secret expansion.
 
@@ -78,7 +80,7 @@ Equivalently, run `make verify` to execute this pipeline. Run `make agents-check
 | Author pull requests | `github-pr` | Conventional commits, PR creation, and lifecycle |
 | Git workflow & commits | `CONTRIBUTING.md` | Branching, rebasing, and Conventional Commit format |
 | Test fixtures & credentials | `testdata/README.md` | Test database schema, entries, and master passwords |
-| Architecture decisions | `docs/adr/`, `docs/plans/` | ADR-0001 to ADR-0004, RFCs, and design specs |
+| Architecture decisions | `docs/adr/`, `docs/plans/` | ADR-0001 to ADR-0005, RFCs, and design specs |
 | User & operator guides | `docs/README.md` | Full documentation portal, provider guides, pipeline, and cookbooks |
 | Build targets & user docs | `README.md`, `Makefile` | CLI overview, configuration reference, and targets |
 

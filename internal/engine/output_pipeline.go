@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -36,25 +35,28 @@ type MatchedEntrySummary struct {
 	Tags       []string
 	OutputKeys []string
 	Traces     []RuleTrace
+	Via        string
 }
 
 // EnvBuildResult contains the flattened environment map plus secret-free build metadata.
 type EnvBuildResult struct {
-	Env         map[string]string
-	Sources     []MatchedEntrySummary
-	Warnings    []string
-	MaskSecrets []string
+	Env             map[string]string
+	Sources         []MatchedEntrySummary
+	ResolutionTrace []ResolutionTraceStep
+	Warnings        []string
+	MaskSecrets     []string
 }
 
 // TemplateRenderResult contains rendered content, driver metadata, post-rules entries,
 // and secret-free match summaries.
 type TemplateRenderResult struct {
-	Driver      string
-	Content     string
-	Entries     []map[string]string
-	Sources     []MatchedEntrySummary
-	Warnings    []string
-	MaskSecrets []string
+	Driver          string
+	Content         string
+	Entries         []map[string]string
+	Sources         []MatchedEntrySummary
+	ResolutionTrace []ResolutionTraceStep
+	Warnings        []string
+	MaskSecrets     []string
 }
 
 // VaultEntryFetcher retrieves all raw entries for a vault name.
@@ -144,12 +146,23 @@ func EvaluateQueryPredicate(query string, rawEntry map[string]any) (bool, error)
 	queryFuncs["exec"] = func(args ...any) (string, error) {
 		return "", fmt.Errorf("exec is not allowed in query context")
 	}
+	queryFuncs["resolveEnv"] = func(name any) (map[string]string, error) {
+		return nil, fmt.Errorf("resolveEnv is not allowed in query context")
+	}
+	queryFuncs["resolveVault"] = func(name any, query ...any) ([]map[string]any, error) {
+		return nil, fmt.Errorf("resolveVault is not allowed in query context")
+	}
+	queryFuncs["resolveTemplate"] = func(name any) (string, error) {
+		return "", fmt.Errorf("resolveTemplate is not allowed in query context")
+	}
 	t, err := texttemplate.New("query").Funcs(queryFuncs).Option("missingkey=error").Parse(query)
 	if err != nil {
 		return false, fmt.Errorf("invalid query template: %w", err)
 	}
-	if config.TemplateUsesFunc(t, "exec") {
-		return false, fmt.Errorf("invalid query template: exec is not allowed in query context")
+	for _, fnName := range disallowedPureContextFuncs {
+		if config.TemplateUsesFunc(t, fnName) {
+			return false, fmt.Errorf("invalid query template: %s is not allowed in query context", fnName)
+		}
 	}
 
 	queryCtx := make(map[string]any, len(rawEntry)+7)
@@ -191,6 +204,7 @@ type EnvsBuilder struct {
 	cfg         *config.Config
 	fetcher     VaultEntryFetcher
 	rules       *RuleEngine
+	templates   *TemplatesRenderer
 	execRunner  *ExecRunner
 	auditLogger *audit.Logger
 }
@@ -241,25 +255,63 @@ func (b *EnvsBuilder) Build(ctx context.Context, envName string) (map[string]str
 // BuildDetailed resolves a named env and also returns secret-free metadata for inspection.
 func (b *EnvsBuilder) BuildDetailed(ctx context.Context, envName string) (*EnvBuildResult, error) {
 	session := NewTemplateSession(ctx, b.execRunner, false, b.auditLogger)
+	defer session.Close()
+	b.bindSession(session)
 	return b.BuildDetailedWithSession(session, envName)
+}
+
+func (b *EnvsBuilder) bindSession(session *TemplateSession) {
+	if b == nil || session == nil {
+		return
+	}
+	session.bindBackend(dynamicRefBackend{
+		cfg:       b.cfg,
+		fetcher:   b.fetcher,
+		rules:     b.rules,
+		envs:      b,
+		templates: b.templates,
+	})
 }
 
 // BuildDetailedWithSession resolves a named env using an existing per-resolution TemplateSession.
 func (b *EnvsBuilder) BuildDetailedWithSession(session *TemplateSession, envName string) (*EnvBuildResult, error) {
+	if session == nil {
+		session = NewTemplateSession(context.Background(), b.execRunner, false, b.auditLogger)
+		defer session.Close()
+	}
+	b.bindSession(session)
+
+	res, directSources, err := b.buildDetailedInternal(session, envName, false)
+	if err != nil {
+		return nil, err
+	}
+	res.Sources = append(directSources, session.DynamicSources()...)
+	res.ResolutionTrace = session.ResolutionTrace()
+	res.Warnings = session.Warnings()
+	res.MaskSecrets = session.Secrets()
+	return res, nil
+}
+
+func (b *EnvsBuilder) buildDetailedInternal(session *TemplateSession, envName string, fromDynamic bool) (*EnvBuildResult, []MatchedEntrySummary, error) {
 	if b.cfg == nil || b.cfg.Envs == nil {
-		return nil, fmt.Errorf("env %q is not defined", envName)
+		return nil, nil, fmt.Errorf("env %q is not defined", envName)
 	}
 	sources, ok := b.cfg.Envs[envName]
 	if !ok {
-		return nil, fmt.Errorf("env %q is not defined", envName)
+		return nil, nil, fmt.Errorf("env %q is not defined", envName)
 	}
-	if session == nil {
-		session = NewTemplateSession(context.Background(), b.execRunner, false, b.auditLogger)
+	b.bindSession(session)
+
+	if !fromDynamic {
+		if _, _, err := session.pushFrame("env", envName, false); err != nil {
+			return nil, nil, err
+		}
+		defer session.popFrame("env", envName)
 	}
 
 	entries, summaries, err := resolveSourcesWithSession(session, sources, utils.KeyFormatEnv, b.fetcher, b.rules)
 	if err != nil {
-		return nil, fmt.Errorf("env %q: %w", envName, err)
+		return nil, nil, fmt.Errorf("env %q: %w", envName, err)
 	}
 
 	flat := make(map[string]string)
@@ -269,10 +321,10 @@ func (b *EnvsBuilder) BuildDetailedWithSession(session *TemplateSession, envName
 
 	return &EnvBuildResult{
 		Env:         flat,
-		Sources:     summaries,
+		Sources:     slices.Clone(summaries),
 		Warnings:    session.Warnings(),
 		MaskSecrets: session.Secrets(),
-	}, nil
+	}, summaries, nil
 }
 
 // TemplatesRenderer renders named `templates:` configurations using drivers
@@ -312,13 +364,17 @@ func NewTemplatesRendererWithFetcher(cfg *config.Config, fetcher VaultEntryFetch
 	if envs == nil {
 		envs = NewEnvsBuilderWithFetcher(cfg, fetcher, rules)
 	}
-	return &TemplatesRenderer{
+	tr := &TemplatesRenderer{
 		cfg:        cfg,
 		fetcher:    fetcher,
 		rules:      rules,
 		envs:       envs,
 		execRunner: newExecRunnerFromConfig(cfg),
 	}
+	if envs.templates == nil {
+		envs.templates = tr
+	}
+	return tr
 }
 
 // Render executes a named template generator and returns its rendered output string.
@@ -333,20 +389,58 @@ func (r *TemplatesRenderer) Render(ctx context.Context, templateName string) (st
 // RenderDetailed executes a named template generator and returns rendered output plus secret-free metadata.
 func (r *TemplatesRenderer) RenderDetailed(ctx context.Context, templateName string) (*TemplateRenderResult, error) {
 	session := NewTemplateSession(ctx, r.execRunner, false, r.auditLogger)
+	defer session.Close()
+	r.bindSession(session)
 	return r.RenderDetailedWithSession(session, templateName)
+}
+
+func (r *TemplatesRenderer) bindSession(session *TemplateSession) {
+	if r == nil || session == nil {
+		return
+	}
+	session.bindBackend(dynamicRefBackend{
+		cfg:       r.cfg,
+		fetcher:   r.fetcher,
+		rules:     r.rules,
+		envs:      r.envs,
+		templates: r,
+	})
 }
 
 // RenderDetailedWithSession executes a named template generator using an existing per-resolution TemplateSession.
 func (r *TemplatesRenderer) RenderDetailedWithSession(session *TemplateSession, templateName string) (*TemplateRenderResult, error) {
+	if session == nil {
+		session = NewTemplateSession(context.Background(), r.execRunner, false, r.auditLogger)
+		defer session.Close()
+	}
+	r.bindSession(session)
+
+	res, directSources, err := r.renderDetailedInternal(session, templateName, false)
+	if err != nil {
+		return nil, err
+	}
+	res.Sources = append(directSources, session.DynamicSources()...)
+	res.ResolutionTrace = session.ResolutionTrace()
+	res.Warnings = session.Warnings()
+	res.MaskSecrets = session.Secrets()
+	return res, nil
+}
+
+func (r *TemplatesRenderer) renderDetailedInternal(session *TemplateSession, templateName string, fromDynamic bool) (*TemplateRenderResult, []MatchedEntrySummary, error) {
 	if r.cfg == nil || r.cfg.Templates == nil {
-		return nil, fmt.Errorf("template %q is not defined", templateName)
+		return nil, nil, fmt.Errorf("template %q is not defined", templateName)
 	}
 	tCfg, ok := r.cfg.Templates[templateName]
 	if !ok {
-		return nil, fmt.Errorf("template %q is not defined", templateName)
+		return nil, nil, fmt.Errorf("template %q is not defined", templateName)
 	}
-	if session == nil {
-		session = NewTemplateSession(context.Background(), r.execRunner, false, r.auditLogger)
+	r.bindSession(session)
+
+	if !fromDynamic {
+		if _, _, err := session.pushFrame("template", templateName, false); err != nil {
+			return nil, nil, err
+		}
+		defer session.popFrame("template", templateName)
 	}
 
 	driver := tCfg.EffectiveDriver()
@@ -357,7 +451,7 @@ func (r *TemplatesRenderer) RenderDetailedWithSession(session *TemplateSession, 
 
 	entries, summaries, err := resolveSourcesWithSession(session, tCfg.Vaults, defaultKF, r.fetcher, r.rules)
 	if err != nil {
-		return nil, fmt.Errorf("template %q: %w", templateName, err)
+		return nil, nil, fmt.Errorf("template %q: %w", templateName, err)
 	}
 
 	var content string
@@ -366,18 +460,18 @@ func (r *TemplatesRenderer) RenderDetailedWithSession(session *TemplateSession, 
 		tmplContent := tCfg.Template
 		if tmplContent == "" && tCfg.Path != "" {
 			expanded := expandPath(tCfg.Path, r.cfg.ConfigPath)
-			data, readErr := os.ReadFile(expanded) //nolint:gosec // operator-configured template file path
+			loadedContent, readErr := session.readTemplateFile(expanded, templateName, tCfg.Path)
 			if readErr != nil {
-				return nil, fmt.Errorf("template %q: failed to read template path %q: %w", templateName, tCfg.Path, readErr)
+				return nil, nil, readErr
 			}
-			tmplContent = string(data)
+			tmplContent = loadedContent
 		}
 		if tmplContent == "" {
-			return nil, fmt.Errorf("template %q: template content is empty", templateName)
+			return nil, nil, fmt.Errorf("template %q: template content is empty", templateName)
 		}
 		t, parseErr := texttemplate.New(templateName).Funcs(session.Funcs(true, "template")).Option("missingkey=error").Parse(tmplContent)
 		if parseErr != nil {
-			return nil, fmt.Errorf("template %q: parse error: %w", templateName, parseErr)
+			return nil, nil, fmt.Errorf("template %q: parse error: %w", templateName, parseErr)
 		}
 		buf := bufPool.Get().(*bytes.Buffer)
 		buf.Reset()
@@ -394,58 +488,58 @@ func (r *TemplatesRenderer) RenderDetailedWithSession(session *TemplateSession, 
 			"entries": entries,
 		}
 		if execErr := t.Execute(buf, tmplData); execErr != nil {
-			return nil, fmt.Errorf("template %q: execution error: %w", templateName, execErr)
+			return nil, nil, fmt.Errorf("template %q: execution error: %w", templateName, execErr)
 		}
 		content = buf.String()
 
 	case "json":
 		b, marshalErr := json.MarshalIndent(entries, "", "  ")
 		if marshalErr != nil {
-			return nil, fmt.Errorf("template %q: json marshal error: %w", templateName, marshalErr)
+			return nil, nil, fmt.Errorf("template %q: json marshal error: %w", templateName, marshalErr)
 		}
 		content = string(b)
 
 	case "yaml":
 		yStr, marshalErr := utils.MarshalYAMLString(entries)
 		if marshalErr != nil {
-			return nil, fmt.Errorf("template %q: yaml marshal error: %w", templateName, marshalErr)
+			return nil, nil, fmt.Errorf("template %q: yaml marshal error: %w", templateName, marshalErr)
 		}
 		content = yStr
 
 	case "dotenv":
 		flat := make(map[string]string)
 		if tCfg.FromEnv != "" {
-			envRes, envErr := r.envs.BuildDetailedWithSession(session, tCfg.FromEnv)
+			envRes, envDirectSources, envErr := r.envs.buildDetailedInternal(session, tCfg.FromEnv, false)
 			if envErr != nil {
-				return nil, fmt.Errorf("template %q: from_env %q: %w", templateName, tCfg.FromEnv, envErr)
+				return nil, nil, fmt.Errorf("template %q: from_env %q: %w", templateName, tCfg.FromEnv, envErr)
 			}
 			maps.Copy(flat, envRes.Env)
 			if len(envRes.Env) > 0 {
 				entries = append([]map[string]string{maps.Clone(envRes.Env)}, entries...)
 			}
-			summaries = append(slices.Clone(envRes.Sources), summaries...)
+			summaries = append(slices.Clone(envDirectSources), summaries...)
 		}
 		for _, entryMap := range entries {
 			maps.Copy(flat, entryMap)
 		}
 		formatted, fmtErr := formatDotenv(flat)
 		if fmtErr != nil {
-			return nil, fmt.Errorf("template %q: %w", templateName, fmtErr)
+			return nil, nil, fmt.Errorf("template %q: %w", templateName, fmtErr)
 		}
 		content = formatted
 
 	default:
-		return nil, fmt.Errorf("template %q: unsupported driver %q", templateName, driver)
+		return nil, nil, fmt.Errorf("template %q: unsupported driver %q", templateName, driver)
 	}
 
 	return &TemplateRenderResult{
 		Driver:      driver,
 		Content:     content,
 		Entries:     entries,
-		Sources:     summaries,
+		Sources:     slices.Clone(summaries),
 		Warnings:    session.Warnings(),
 		MaskSecrets: session.Secrets(),
-	}, nil
+	}, summaries, nil
 }
 
 func resolveSourcesWithSession(
@@ -470,7 +564,10 @@ func resolveSourcesWithSession(
 		if src.Vault == "" {
 			return nil, nil, fmt.Errorf("source #%d: missing vault name", idx+1)
 		}
-		rawEntries, err := fetcher.FetchEntries(ctx, src.Vault)
+		if qErr := validateQueryPredicatePurity(src.Query); qErr != nil {
+			return nil, nil, fmt.Errorf("source #%d (vault %q): %w", idx+1, src.Vault, qErr)
+		}
+		rawEntries, err := session.fetchVaultEntries(ctx, fetcher, src.Vault)
 		if err != nil {
 			return nil, nil, fmt.Errorf("source #%d (vault %q): %w", idx+1, src.Vault, err)
 		}

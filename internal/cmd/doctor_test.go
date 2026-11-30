@@ -427,3 +427,90 @@ func TestDoctorCmd_ExecPolicyChecksWithoutExecuting(t *testing.T) {
 		}
 	})
 }
+
+func TestDoctorCmd_DynamicRefsGraphCyclesAndMissingTemplatePath(t *testing.T) {
+	tempDir := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", tempDir)
+	t.Setenv("HOME", tempDir)
+	t.Setenv("LocalAppData", tempDir)
+
+	t.Run("reports static graph, dynamic ref info, and cycle warning", func(t *testing.T) {
+		cfgPath := filepath.Join(tempDir, "cycle.yaml")
+		cfgYAML := `
+templating:
+  dynamic_refs:
+    enabled: true
+    allow:
+      envs: ["env_b"]
+      templates: ["tpl_a"]
+      vaults: ["env"]
+envs:
+  env_b:
+    - vault: env
+      rules:
+        - type: set
+          values:
+            FROM_A: '{{ resolveTemplate "tpl_a" }}'
+templates:
+  tpl_a:
+    driver: template
+    template: '{{ resolveEnv "env_b" }}{{ resolveVault "env" }}{{ resolveEnv .dyn }}'
+`
+		if err := os.WriteFile(cfgPath, []byte(cfgYAML), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := config.Load(cfgPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var stdout, stderr bytes.Buffer
+		if code := DoctorCmd([]string{}, cfg, &stdout, &stderr); code != 0 {
+			t.Fatalf("expected exit 0 without --strict, got %d\nstdout:\n%s\nstderr:\n%s", code, stdout.String(), stderr.String())
+		}
+		out := stdout.String()
+		for _, want := range []string{
+			"Dynamic References:",
+			"Static reference graph:",
+			`template "tpl_a" -> env "env_b"`,
+			`template "tpl_a" -> vault "env"`,
+			`env "env_b" -> template "tpl_a"`,
+			"contains dynamic resolveEnv reference (runtime check only)",
+			"[WARN] Static reference cycle detected:",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("expected %q in doctor output:\n%s", want, out)
+			}
+		}
+
+		stdout.Reset()
+		stderr.Reset()
+		if code := DoctorCmd([]string{"--strict"}, cfg, &stdout, &stderr); code != 1 {
+			t.Fatalf("expected exit 1 with --strict on static cycle warning, got %d\nstdout:\n%s", code, stdout.String())
+		}
+	})
+
+	t.Run("reports missing template path even though config.Load succeeded", func(t *testing.T) {
+		cfgPath := filepath.Join(tempDir, "missing_tpl.yaml")
+		cfgYAML := `
+templates:
+  broken:
+    driver: template
+    path: "./does-not-exist.tmpl"
+`
+		if err := os.WriteFile(cfgPath, []byte(cfgYAML), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := config.Load(cfgPath)
+		if err != nil {
+			t.Fatalf("expected config.Load to succeed lazily, got: %v", err)
+		}
+		var stdout, stderr bytes.Buffer
+		if code := DoctorCmd([]string{}, cfg, &stdout, &stderr); code != 1 {
+			t.Fatalf("expected exit 1 for missing template file in doctor, got %d\nstdout:\n%s\nstderr:\n%s", code, stdout.String(), stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "file does not exist") {
+			t.Errorf("expected missing template file error in stderr, got: %s", stderr.String())
+		}
+	})
+}

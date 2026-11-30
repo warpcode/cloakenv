@@ -81,13 +81,14 @@ func Validate(configPath string, strict bool) (*ValidationResult, error) {
 	if err := goyaml.Unmarshal(data, &rawDoc); err == nil && len(rawDoc.Content) > 0 {
 		checkUnsupportedVaultKeys(rawDoc.Content[0], res)
 		checkExecBooleanNodes(rawDoc.Content[0], res)
+		checkDynamicRefsBooleanNodes(rawDoc.Content[0], res)
 		if strict {
 			checkStrictTemplateKeys(rawDoc.Content[0], res)
 		}
 	}
 
 	// Load configuration without aborting on missing/empty template files so all validation errors aggregate
-	cfg, err := load(configPath, false)
+	cfg, err := load(configPath)
 	if err != nil {
 		res.Errors = append(res.Errors, err.Error())
 		return res, nil
@@ -147,6 +148,9 @@ func Validate(configPath string, strict bool) (*ValidationResult, error) {
 
 	// 2b. Validate Exec Policy
 	validateExecConfig(cfg.Exec, res)
+
+	// 2c. Validate Dynamic Refs Policy
+	validateDynamicRefsConfig(cfg, res)
 
 	// 3. Validate Envs
 	envNames := make([]string, 0, len(cfg.Envs))
@@ -511,6 +515,40 @@ func checkExecBooleanNodes(doc *goyaml.Node, res *ValidationResult) {
 	}
 }
 
+func checkDynamicRefsBooleanNodes(doc *goyaml.Node, res *ValidationResult) {
+	doc = derefYAMLNode(doc)
+	if doc == nil || doc.Kind != goyaml.MappingNode {
+		return
+	}
+	for i := 0; i+1 < len(doc.Content); i += 2 {
+		if doc.Content[i].Value != "templating" {
+			continue
+		}
+		tmplMap := derefYAMLNode(doc.Content[i+1])
+		if tmplMap == nil || tmplMap.Kind != goyaml.MappingNode {
+			continue
+		}
+		for j := 0; j+1 < len(tmplMap.Content); j += 2 {
+			if tmplMap.Content[j].Value != "dynamic_refs" {
+				continue
+			}
+			dynMap := derefYAMLNode(tmplMap.Content[j+1])
+			if dynMap == nil || dynMap.Kind != goyaml.MappingNode {
+				continue
+			}
+			for k := 0; k+1 < len(dynMap.Content); k += 2 {
+				if dynMap.Content[k].Value != "enabled" {
+					continue
+				}
+				valNode := derefYAMLNode(dynMap.Content[k+1])
+				if valNode == nil || valNode.Kind != goyaml.ScalarNode || valNode.Tag != "!!bool" {
+					res.Errors = append(res.Errors, "templating.dynamic_refs.enabled: must be a boolean (true or false)")
+				}
+			}
+		}
+	}
+}
+
 func checkUnsupportedVaultKeys(doc *goyaml.Node, res *ValidationResult) {
 	doc = derefYAMLNode(doc)
 	if doc == nil || doc.Kind != goyaml.MappingNode {
@@ -692,14 +730,25 @@ func validateTemplateSyntax(label, tmplStr string) error {
 	return validateTemplateSyntaxWithExecPolicy(label, tmplStr, true, "")
 }
 
-func validateTemplateSyntaxWithExecPolicy(label, tmplStr string, allowExec bool, contextName string) error {
+var pureContextForbiddenFuncs = []string{
+	"exec",
+	"resolveEnv",
+	"resolveVault",
+	"resolveTemplate",
+}
+
+func validateTemplateSyntaxWithExecPolicy(label, tmplStr string, allowImpure bool, contextName string) error {
 	t := texttemplate.New(label).Funcs(StandardTemplateFuncs())
 	parsed, err := t.Parse(tmplStr)
 	if err != nil {
 		return fmt.Errorf("%s: template syntax error: %w", label, err)
 	}
-	if !allowExec && TemplateUsesFunc(parsed, "exec") {
-		return fmt.Errorf("%s: exec is not allowed in %s context", label, contextName)
+	if !allowImpure {
+		for _, fnName := range pureContextForbiddenFuncs {
+			if TemplateUsesFunc(parsed, fnName) {
+				return fmt.Errorf("%s: %s is not allowed in %s context", label, fnName, contextName)
+			}
+		}
 	}
 	return nil
 }
@@ -707,10 +756,65 @@ func validateTemplateSyntaxWithExecPolicy(label, tmplStr string, allowExec bool,
 func validatePassTemplateForbidden(label, pattern string) error {
 	t := texttemplate.New(label).Funcs(StandardTemplateFuncs())
 	parsed, err := t.Parse(pattern)
-	if err == nil && TemplateUsesFunc(parsed, "exec") {
-		return fmt.Errorf("%s: exec is not allowed in pass rule context", label)
+	if err == nil {
+		for _, fnName := range pureContextForbiddenFuncs {
+			if TemplateUsesFunc(parsed, fnName) {
+				return fmt.Errorf("%s: %s is not allowed in pass rule context", label, fnName)
+			}
+		}
 	}
 	return nil
+}
+
+func validateDynamicRefsConfig(cfg *Config, res *ValidationResult) {
+	if cfg == nil {
+		return
+	}
+	dyn := cfg.Templating.DynamicRefs
+	if dyn.MaxDepth != nil {
+		if *dyn.MaxDepth < 1 {
+			res.Errors = append(res.Errors, "templating.dynamic_refs.max_depth: must be at least 1")
+		} else if *dyn.MaxDepth > MaxDynamicRefsMaxDepth {
+			res.Errors = append(res.Errors, fmt.Sprintf("templating.dynamic_refs.max_depth: %d exceeds maximum %d", *dyn.MaxDepth, MaxDynamicRefsMaxDepth))
+		}
+	}
+
+	validateAllowList := func(kind string, entries []string, existsFn func(string) bool) {
+		for i, entry := range entries {
+			label := fmt.Sprintf("templating.dynamic_refs.allow.%s[%d]", kind, i)
+			if strings.TrimSpace(entry) == "" || entry != strings.TrimSpace(entry) {
+				res.Errors = append(res.Errors, fmt.Sprintf("%s: entry cannot be empty or have leading/trailing whitespace", label))
+				continue
+			}
+			if entry == "*" {
+				continue
+			}
+			if strings.ContainsAny(entry, "*?[") {
+				res.Errors = append(res.Errors, fmt.Sprintf("%s: globs are not allowed (%q); use \"*\" or exact names", label, entry))
+				continue
+			}
+			if !existsFn(entry) {
+				singular := strings.TrimSuffix(kind, "s")
+				res.Errors = append(res.Errors, fmt.Sprintf("%s: unknown %s %q", label, singular, entry))
+			}
+		}
+	}
+
+	validateAllowList("envs", dyn.Allow.Envs, func(name string) bool {
+		_, ok := cfg.Envs[name]
+		return ok
+	})
+	validateAllowList("templates", dyn.Allow.Templates, func(name string) bool {
+		_, ok := cfg.Templates[name]
+		return ok
+	})
+	validateAllowList("vaults", dyn.Allow.Vaults, func(name string) bool {
+		if name == "env" || name == "keyring" {
+			return true
+		}
+		_, ok := cfg.Vaults[name]
+		return ok
+	})
 }
 
 func validateExecConfig(execCfg ExecConfig, res *ValidationResult) {

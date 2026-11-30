@@ -129,13 +129,17 @@ func (re *RuleEngine) ApplyWithTraceWithSession(session *TemplateSession, entry 
 
 func (re *RuleEngine) applyPass(entry map[string]any, sortedKeys []string, rule config.RuleConfig, defaultKeyFormat string, out map[string]string) ([]string, error) {
 	for _, pattern := range rule.Include {
-		if strings.Contains(pattern, "{{") && templateUsesExec(pattern) {
-			return nil, fmt.Errorf("exec is not allowed in pass rule context")
+		if strings.Contains(pattern, "{{") {
+			if fn := templateUsesDisallowedRuleFunc(pattern); fn != "" {
+				return nil, fmt.Errorf("%s is not allowed in pass rule context", fn)
+			}
 		}
 	}
 	for _, pattern := range rule.Exclude {
-		if strings.Contains(pattern, "{{") && templateUsesExec(pattern) {
-			return nil, fmt.Errorf("exec is not allowed in pass rule context")
+		if strings.Contains(pattern, "{{") {
+			if fn := templateUsesDisallowedRuleFunc(pattern); fn != "" {
+				return nil, fmt.Errorf("%s is not allowed in pass rule context", fn)
+			}
 		}
 	}
 
@@ -238,8 +242,8 @@ func (re *RuleEngine) applyMatchWithSession(session *TemplateSession, entry map[
 		} else if valRe != nil {
 			capCount = valRe.NumSubexp() + 1
 		}
-		if templateUsesExec(config.RewriteCapturePlaceholdersForTemplate(rule.Key, capCount)) {
-			return nil, fmt.Errorf("exec is not allowed in match key context")
+		if fn := templateUsesDisallowedRuleFunc(config.RewriteCapturePlaceholdersForTemplate(rule.Key, capCount)); fn != "" {
+			return nil, fmt.Errorf("%s is not allowed in match key context", fn)
 		}
 	}
 	if strings.Contains(rule.Value, "{{") {
@@ -249,8 +253,8 @@ func (re *RuleEngine) applyMatchWithSession(session *TemplateSession, entry map[
 		} else if keyRe != nil {
 			capCount = keyRe.NumSubexp() + 1
 		}
-		if templateUsesExec(config.RewriteCapturePlaceholdersForTemplate(rule.Value, capCount)) {
-			return nil, fmt.Errorf("exec is not allowed in match value context")
+		if fn := templateUsesDisallowedRuleFunc(config.RewriteCapturePlaceholdersForTemplate(rule.Value, capCount)); fn != "" {
+			return nil, fmt.Errorf("%s is not allowed in match value context", fn)
 		}
 	}
 
@@ -376,15 +380,24 @@ func (re *RuleEngine) evalTemplateWithSession(session *TemplateSession, name, tm
 	return re.evalTemplateWithOptions(session, name, tmplStr, ctx, true, "template")
 }
 
-func (re *RuleEngine) evalTemplateWithOptions(session *TemplateSession, name, tmplStr string, ctx map[string]any, allowExec bool, execContextLabel string) (string, error) {
+func (re *RuleEngine) evalTemplateWithOptions(session *TemplateSession, name, tmplStr string, ctx map[string]any, allowImpure bool, contextLabel string) (string, error) {
 	var funcs texttemplate.FuncMap
 	switch {
 	case session != nil:
-		funcs = session.Funcs(allowExec, execContextLabel)
-	case !allowExec:
+		funcs = session.Funcs(allowImpure, contextLabel)
+	case !allowImpure:
 		funcs = ruleTemplateFuncs()
 		funcs["exec"] = func(args ...any) (string, error) {
-			return "", fmt.Errorf("exec is not allowed in %s context", execContextLabel)
+			return "", fmt.Errorf("exec is not allowed in %s context", contextLabel)
+		}
+		funcs["resolveEnv"] = func(name any) (map[string]string, error) {
+			return nil, fmt.Errorf("resolveEnv is not allowed in %s context", contextLabel)
+		}
+		funcs["resolveVault"] = func(name any, query ...any) ([]map[string]any, error) {
+			return nil, fmt.Errorf("resolveVault is not allowed in %s context", contextLabel)
+		}
+		funcs["resolveTemplate"] = func(name any) (string, error) {
+			return "", fmt.Errorf("resolveTemplate is not allowed in %s context", contextLabel)
 		}
 	default:
 		funcs = re.funcs
@@ -394,8 +407,12 @@ func (re *RuleEngine) evalTemplateWithOptions(session *TemplateSession, name, tm
 	if err != nil {
 		return "", fmt.Errorf("failed to parse template in %s: %w", name, err)
 	}
-	if !allowExec && config.TemplateUsesFunc(t, "exec") {
-		return "", fmt.Errorf("failed to parse template in %s: exec is not allowed in %s context", name, execContextLabel)
+	if !allowImpure {
+		for _, fnName := range disallowedPureContextFuncs {
+			if config.TemplateUsesFunc(t, fnName) {
+				return "", fmt.Errorf("failed to parse template in %s: %s is not allowed in %s context", name, fnName, contextLabel)
+			}
+		}
 	}
 	buf := bufPool.Get().(*bytes.Buffer)
 	buf.Reset()
@@ -414,12 +431,17 @@ func (re *RuleEngine) evalTemplateWithOptions(session *TemplateSession, name, tm
 	return buf.String(), nil
 }
 
-func templateUsesExec(tmplStr string) bool {
+func templateUsesDisallowedRuleFunc(tmplStr string) string {
 	t, err := texttemplate.New("check").Funcs(ruleTemplateFuncs()).Parse(tmplStr)
 	if err != nil {
-		return false
+		return ""
 	}
-	return config.TemplateUsesFunc(t, "exec")
+	for _, fnName := range disallowedPureContextFuncs {
+		if config.TemplateUsesFunc(t, fnName) {
+			return fnName
+		}
+	}
+	return ""
 }
 
 func makeRuleTemplateContext(entry map[string]any, output map[string]string) map[string]any {
@@ -551,6 +573,15 @@ func ruleTemplateFuncs() texttemplate.FuncMap {
 		"shellQuote": shquote,
 		"exec": func(args ...any) (string, error) {
 			return "", fmt.Errorf("exec is disabled (set exec.enabled: true to allow)")
+		},
+		"resolveEnv": func(name any) (map[string]string, error) {
+			return nil, fmt.Errorf("dynamic template references are disabled (set templating.dynamic_refs.enabled: true to allow)")
+		},
+		"resolveVault": func(name any, query ...any) ([]map[string]any, error) {
+			return nil, fmt.Errorf("dynamic template references are disabled (set templating.dynamic_refs.enabled: true to allow)")
+		},
+		"resolveTemplate": func(name any) (string, error) {
+			return "", fmt.Errorf("dynamic template references are disabled (set templating.dynamic_refs.enabled: true to allow)")
 		},
 		"keys": func(m any) ([]string, error) {
 			if m == nil {
