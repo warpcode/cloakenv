@@ -73,6 +73,7 @@ func DoctorCmd(args []string, cfg *config.Config, stdout, stderr io.Writer) int 
 	}
 
 	fmt.Fprintf(stdout, "Configuration Path: %s\n", cfgPath)
+	validatedConfigFile := false
 	if cfgPath == "" {
 		fmt.Fprintln(stdout, "  [WARN] Configuration path could not be resolved")
 		hasWarnings = true
@@ -85,6 +86,7 @@ func DoctorCmd(args []string, cfg *config.Config, stdout, stderr io.Writer) int 
 			hasErrors = true
 		}
 	} else {
+		validatedConfigFile = true
 		res, valErr := config.Validate(cfgPath, strict)
 		if valErr != nil {
 			fmt.Fprintf(stderr, "  [FAIL] Configuration check failed: %v\n", valErr)
@@ -305,7 +307,42 @@ func DoctorCmd(args []string, cfg *config.Config, stdout, stderr io.Writer) int 
 		}
 	}
 
-	// 5. Stale ephemeral template files
+	// 5. Dynamic References & Static Reference Graph
+	fmt.Fprintln(stdout, "\nDynamic References:")
+	if !cfg.Templating.DynamicRefs.Enabled {
+		fmt.Fprintln(stdout, "  [INFO] Disabled (templating.dynamic_refs.enabled is false)")
+	} else {
+		dynCfg := cfg.Templating.DynamicRefs
+		fmt.Fprintf(stdout, "  [OK] Enabled (max_depth=%d, allow_envs=%v, allow_templates=%v, allow_vaults=%v)\n",
+			dynCfg.EffectiveMaxDepth(), dynCfg.Allow.Envs, dynCfg.Allow.Templates, dynCfg.Allow.Vaults)
+	}
+	refGraph := config.BuildStaticReferenceGraph(cfg)
+	if !validatedConfigFile {
+		for _, mp := range refGraph.MissingTemplatePaths {
+			fmt.Fprintf(stdout, "  [ERROR] template %q: file %q is not accessible: %v\n", mp.Template, mp.Path, mp.Err)
+			hasErrors = true
+		}
+	}
+	if len(refGraph.Edges) > 0 {
+		fmt.Fprintln(stdout, "  Static reference graph:")
+		for _, edge := range refGraph.Edges {
+			fmt.Fprintf(stdout, "    - %s -> %s %q\n", edge.From.String(), edge.TargetKind, edge.TargetName)
+		}
+	}
+	for _, dyn := range refGraph.DynamicRefs {
+		fnName := "resolve" + strings.ToUpper(dyn.TargetKind[:1]) + dyn.TargetKind[1:]
+		fmt.Fprintf(stdout, "  [INFO] %s contains dynamic %s reference (runtime check only)\n", dyn.From.String(), fnName)
+	}
+	for _, cycle := range refGraph.Cycles {
+		parts := make([]string, len(cycle))
+		for i, node := range cycle {
+			parts[i] = node.String()
+		}
+		fmt.Fprintf(stdout, "  [WARN] Static reference cycle detected: %s\n", strings.Join(parts, " -> "))
+		hasWarnings = true
+	}
+
+	// 6. Stale ephemeral template files
 	fmt.Fprintln(stdout, "\nEphemeral Files:")
 	staleFiles := findStaleEphemeralFiles()
 	if len(staleFiles) == 0 {

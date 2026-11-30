@@ -39,6 +39,7 @@
   - [Transparent Per-Vault Caching (`cache`)](#transparent-per-vault-caching-cache)
 - [Pure Go Template Functions Reference](#pure-go-template-functions-reference)
 - [External command execution (`exec`)](#external-command-execution-exec)
+- [Dynamic template references](#dynamic-template-references)
 - [Command Autoloading & Ephemeral File Delivery](#command-autoloading--ephemeral-file-delivery)
 - [Configuration Reference (`config.yaml`)](#configuration-reference-configyaml)
 - [Headless & CI/CD Usage](#headless--cicd-usage)
@@ -430,6 +431,10 @@ All template expressions compile with `.Option("missingkey=error")` and accept o
   - `shquote` / `shellQuote` — POSIX single-quote escapes a string
 - **External Command Execution**:
   - `exec <exe> [args...]` / `exec <slice>` — Executes an opt-in, allowlisted external binary directly with an argv slice (see [External command execution (`exec`)](#external-command-execution-exec))
+- **Dynamic Template References**:
+  - `resolveEnv <name>` — Lazily resolves a named `envs:` pipeline (`map[string]string`, post-rules)
+  - `resolveVault <name> [query]` — Lazily fetches raw vault entries (`[]map[string]any`) with an optional pure `query` predicate
+  - `resolveTemplate <name>` — Lazily renders a named `templates:` generator (`string`; see [Dynamic template references](#dynamic-template-references))
 
 Retired URI/file template functions (`get`, `tryGet`, `entry`, `search`, `include`, `includeFile`) are permanently removed.
 
@@ -480,6 +485,54 @@ exec:
   - Binary resolution via `exec.LookPath` and symlink canonicalization rejects `exec.ErrDot` and relative paths, but remains subject to standard OS TOCTOU if allowlisted directories are writable by untrusted users.
   - `mask_output: true` (default) adds raw `exec` stdout to the child stream masker (`MaskSecrets`), which prevents leaks from partial/JSON extractions at the cost of potential over-masking if a binary returns common words; set `mask_output: false` to opt out.
   - Identical `(resolvedPath, args...)` calls are memoized per resolution session; audit logs record `exec://<basename>` with `SUCCESS`/`ERROR`/`DENIED` and never record arguments or output.
+
+---
+
+## Dynamic template references
+
+`resolveEnv`, `resolveVault`, and `resolveTemplate` allow templates, `set` rule values, and `autoload` inline env/`path:` templates to resolve named `envs:`, raw `vaults:`, and `templates:` on demand without eagerly loading unused resources.
+
+### Configuration & Default-Deny Allowlist
+
+Dynamic references are **opt-in** and disabled by default (`templating.dynamic_refs.enabled: false`). When enabled, each resource kind starts with an empty (deny-all) allowlist and permits only exact configured names or `"*"`:
+
+```yaml
+templating:
+  dynamic_refs:
+    enabled: false             # default-deny
+    allow:
+      envs: ["*"]              # exact env names or "*"
+      templates: ["base_json"] # exact template names or "*"
+      vaults: ["work", "env"]  # exact vault names (or "env"/"keyring") or "*"
+    max_depth: 32              # default 32; configurable 1..128
+```
+
+- Unknown names and glob patterns other than `"*"` are rejected during `config.Validate`.
+- Nested dynamically resolved templates remain subject to the same allowlist policy.
+- `resolveVault` can read an allowlisted vault even if it is not listed in the calling template's static `vaults:`.
+
+### Usage Examples
+
+```gotemplate
+{{ $app := resolveEnv "app_env" }}
+{{ range $k, $v := $app }}{{ $k }}={{ $v }}{{ end }}
+
+{{ $entries := resolveVault "work" `{{ hasTag "prod" .tags }}` }}
+{{ resolveTemplate "base_json" }}
+{{ resolveEnv .env_name }}
+```
+
+- `resolveEnv`: returns the post-rules `map[string]string` (same output as `EnvsBuilder.Build`).
+- `resolveVault`: returns raw `[]map[string]any` entries without applying `envs:` or `templates:` rules; the optional `query` predicate must use pure functions only (`exec` and dynamic references are rejected).
+- `resolveTemplate`: returns the rendered content string of a `templates:` entry (`template`, `json`, `yaml`, or `dotenv`).
+- Dynamic names derived from template expressions (for example `{{ resolveEnv .env_name }}`) must evaluate to non-empty strings.
+
+### Laziness, Memoization, Cycles & Observability
+
+- **Lazy loading & `templates.*.path` timing**: Only referenced resources are resolved; `config.Load` normalizes `templates.*.path` without reading files from disk, and `TemplatesRenderer` reads `path:` lazily on first render (memoized per session). Consequently, a missing template file fails at render time (or during `config.Validate` / `cloakenv doctor`) rather than at `config.Load`. Static `vaults:` declared directly on a template remain eager because they populate `.entries`.
+- **Per-session memoization**: Repeated calls within a single command/preview session reuse memoized results and errors without refetching, and secret-bearing session maps are cleared when the session ends.
+- **Cycle & depth detection**: A per-session `ResolveStack` tracks `env:<name>`, `template:<name>`, and `vault:<name>` frames, rejecting self, multi-node, and cross-kind cycles (`resolution cycle detected: template "a" -> env "b" -> template "a"`) as well as recursion exceeding `max_depth` (`resolution depth exceeded (32) at ...`). Errors contain resource names only, never secret values.
+- **Inspection & diagnostics**: `cloakenv inspect` resolves dynamic references in read-only preview mode, displays `ResolutionTrace` and `Via` source labels (e.g. `template "base_json"`), and redacts all values (`<REDACTED>`). `cloakenv doctor` prints the static reference graph for constant-name references, notes dynamic-name calls as runtime-checked, and warns on static cycles.
 
 ---
 

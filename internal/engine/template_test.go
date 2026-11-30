@@ -112,6 +112,14 @@ func TestLegacyTemplateLookupFunctionsRemoved(t *testing.T) {
 	if _, exists := stdFuncs["list"]; !exists {
 		t.Errorf("list function must be registered in config.StandardTemplateFuncs()")
 	}
+	for _, dynFn := range []string{"resolveEnv", "resolveVault", "resolveTemplate"} {
+		if _, exists := ruleFuncs[dynFn]; !exists {
+			t.Errorf("dynamic ref function %q must be registered in ruleTemplateFuncs()", dynFn)
+		}
+		if _, exists := stdFuncs[dynFn]; !exists {
+			t.Errorf("dynamic ref function %q must be registered in config.StandardTemplateFuncs()", dynFn)
+		}
+	}
 
 	re := NewRuleEngine()
 	if _, err := re.evalTemplate("rejected_get", `{{ get "env://HOME" }}`, map[string]any{}); err == nil || !strings.Contains(err.Error(), `function "get" not defined`) {

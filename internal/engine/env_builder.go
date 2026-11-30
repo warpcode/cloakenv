@@ -86,29 +86,63 @@ func formatEnvMap(envMap map[string]string) []string {
 // into a flat map[string]string where later items override earlier items and inline template
 // values can reference previously resolved variables.
 func (eb *EnvBuilder) resolveAutoloadEnvs(ctx context.Context, items []config.AutoloadEnvItem) (map[string]string, error) {
-	session := NewTemplateSession(ctx, eb.execRunner, false, eb.auditLogger)
-	return eb.resolveAutoloadEnvsWithSession(session, items)
+	session := eb.newBoundSession(ctx, false)
+	defer session.Close()
+	resolved, _, err := eb.resolveAutoloadEnvsWithSession(session, items)
+	return resolved, err
 }
 
-func (eb *EnvBuilder) resolveAutoloadEnvsWithSession(session *TemplateSession, items []config.AutoloadEnvItem) (map[string]string, error) {
+func (eb *EnvBuilder) newBoundSession(ctx context.Context, preview bool) *TemplateSession {
+	session := NewTemplateSession(ctx, eb.execRunner, preview, eb.auditLogger)
+	var fetcher VaultEntryFetcher
+	rules := eb.ruleEngine
+	if eb.envsBuilder != nil {
+		if fetcher == nil {
+			fetcher = eb.envsBuilder.fetcher
+		}
+		if rules == nil {
+			rules = eb.envsBuilder.rules
+		}
+	}
+	if eb.templatesRenderer != nil {
+		if fetcher == nil {
+			fetcher = eb.templatesRenderer.fetcher
+		}
+		if rules == nil {
+			rules = eb.templatesRenderer.rules
+		}
+	}
+	session.bindBackend(dynamicRefBackend{
+		cfg:       eb.config,
+		fetcher:   fetcher,
+		rules:     rules,
+		envs:      eb.envsBuilder,
+		templates: eb.templatesRenderer,
+	})
+	return session
+}
+
+func (eb *EnvBuilder) resolveAutoloadEnvsWithSession(session *TemplateSession, items []config.AutoloadEnvItem) (map[string]string, []MatchedEntrySummary, error) {
 	resolved := make(map[string]string)
 	if len(items) == 0 {
-		return resolved, nil
+		return resolved, nil, nil
 	}
 	re := eb.ruleEngine
 	if re == nil {
 		re = NewRuleEngine()
 	}
+	var directSources []MatchedEntrySummary
 	for idx, item := range items {
 		if item.Name != "" {
 			if eb.envsBuilder == nil {
-				return nil, fmt.Errorf("autoload env #%d (%q): envs builder is not configured", idx+1, item.Name)
+				return nil, nil, fmt.Errorf("autoload env #%d (%q): envs builder is not configured", idx+1, item.Name)
 			}
-			res, err := eb.envsBuilder.BuildDetailedWithSession(session, item.Name)
+			res, envSources, err := eb.envsBuilder.buildDetailedInternal(session, item.Name, false)
 			if err != nil {
-				return nil, fmt.Errorf("autoload env #%d (%q): %w", idx+1, item.Name, err)
+				return nil, nil, fmt.Errorf("autoload env #%d (%q): %w", idx+1, item.Name, err)
 			}
 			maps.Copy(resolved, res.Env)
+			directSources = append(directSources, envSources...)
 			continue
 		}
 		if len(item.Inline) > 0 {
@@ -131,7 +165,7 @@ func (eb *EnvBuilder) resolveAutoloadEnvsWithSession(session *TemplateSession, i
 					var err error
 					val, err = re.evalTemplateWithSession(session, fmt.Sprintf("autoload.env.%s", k), rawVal, tmplCtx)
 					if err != nil {
-						return nil, fmt.Errorf("autoload env #%d key %q: %w", idx+1, k, err)
+						return nil, nil, fmt.Errorf("autoload env #%d key %q: %w", idx+1, k, err)
 					}
 				}
 				resolved[k] = val
@@ -139,7 +173,7 @@ func (eb *EnvBuilder) resolveAutoloadEnvsWithSession(session *TemplateSession, i
 			}
 		}
 	}
-	return resolved, nil
+	return resolved, directSources, nil
 }
 
 // RenderedTemplateDelivery holds a rendered autoload template along with its
@@ -160,16 +194,18 @@ type RenderedTemplateDelivery struct {
 const redactedPathPlaceholder = "<REDACTED>"
 
 func (eb *EnvBuilder) resolveAutoloadTemplates(ctx context.Context, templates []config.AutoloadTemplateConfig, resolvedEnvs map[string]string, redactedPreview bool) ([]RenderedTemplateDelivery, error) {
-	session := NewTemplateSession(ctx, eb.execRunner, redactedPreview, eb.auditLogger)
-	return eb.resolveAutoloadTemplatesWithSession(session, templates, resolvedEnvs, redactedPreview)
+	session := eb.newBoundSession(ctx, redactedPreview)
+	defer session.Close()
+	rendered, _, err := eb.resolveAutoloadTemplatesWithSession(session, templates, resolvedEnvs, redactedPreview)
+	return rendered, err
 }
 
-func (eb *EnvBuilder) resolveAutoloadTemplatesWithSession(session *TemplateSession, templates []config.AutoloadTemplateConfig, resolvedEnvs map[string]string, redactedPreview bool) ([]RenderedTemplateDelivery, error) {
+func (eb *EnvBuilder) resolveAutoloadTemplatesWithSession(session *TemplateSession, templates []config.AutoloadTemplateConfig, resolvedEnvs map[string]string, redactedPreview bool) ([]RenderedTemplateDelivery, []MatchedEntrySummary, error) {
 	if len(templates) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if eb.templatesRenderer == nil {
-		return nil, fmt.Errorf("autoload templates renderer is not configured")
+		return nil, nil, fmt.Errorf("autoload templates renderer is not configured")
 	}
 	re := eb.ruleEngine
 	if re == nil {
@@ -185,20 +221,22 @@ func (eb *EnvBuilder) resolveAutoloadTemplatesWithSession(session *TemplateSessi
 	}
 
 	out := make([]RenderedTemplateDelivery, 0, len(templates))
+	var directSources []MatchedEntrySummary
 	for idx, tpl := range templates {
-		res, err := eb.templatesRenderer.RenderDetailedWithSession(session, tpl.Template)
+		res, tmplSources, err := eb.templatesRenderer.renderDetailedInternal(session, tpl.Template, false)
 		if err != nil {
-			return nil, fmt.Errorf("autoload template #%d (%q): %w", idx+1, tpl.Template, err)
+			return nil, nil, fmt.Errorf("autoload template #%d (%q): %w", idx+1, tpl.Template, err)
 		}
+		directSources = append(directSources, tmplSources...)
 		resolvedPath := tpl.Path
 		if resolvedPath != "" && strings.Contains(resolvedPath, "{{") {
 			resolvedPath, err = re.evalTemplateWithSession(session, fmt.Sprintf("autoload.template.%s.path", tpl.Template), resolvedPath, envCtx)
 			if err != nil {
-				return nil, fmt.Errorf("autoload template #%d (%q) path evaluation failed: %w", idx+1, tpl.Template, err)
+				return nil, nil, fmt.Errorf("autoload template #%d (%q) path evaluation failed: %w", idx+1, tpl.Template, err)
 			}
 		}
 		if strings.TrimSpace(tpl.Path) != "" && strings.TrimSpace(resolvedPath) == "" {
-			return nil, fmt.Errorf("autoload template #%d (%q): evaluated path is empty", idx+1, tpl.Template)
+			return nil, nil, fmt.Errorf("autoload template #%d (%q): evaluated path is empty", idx+1, tpl.Template)
 		}
 		var secrets []string
 		if res.Content != "" {
@@ -222,7 +260,7 @@ func (eb *EnvBuilder) resolveAutoloadTemplatesWithSession(session *TemplateSessi
 			Secrets:      secrets,
 		})
 	}
-	return out, nil
+	return out, directSources, nil
 }
 
 // CommandEnvDetails contains the execution details for a command environment.
@@ -234,6 +272,8 @@ type CommandEnvDetails struct {
 	ResolvedEnvs      map[string]string
 	Templates         []config.AutoloadTemplateConfig
 	RenderedTemplates []RenderedTemplateDelivery
+	Sources           []MatchedEntrySummary
+	ResolutionTrace   []ResolutionTraceStep
 	MaskSecrets       []string
 	Warnings          []string
 }
@@ -248,17 +288,23 @@ func (eb *EnvBuilder) BuildEnvForCommandDetails(ctx context.Context, cfg EnvConf
 	}
 	currentCmdArgs := autoEval.Command
 
-	session := NewTemplateSession(ctx, eb.execRunner, cfg.RedactedPreview, eb.auditLogger)
+	session := eb.newBoundSession(ctx, cfg.RedactedPreview)
+	defer session.Close()
 
-	autoEnvs, err := eb.resolveAutoloadEnvsWithSession(session, autoEval.Envs)
+	autoEnvs, envSources, err := eb.resolveAutoloadEnvsWithSession(session, autoEval.Envs)
 	if err != nil {
 		return nil, err
 	}
 
-	renderedTemplates, err := eb.resolveAutoloadTemplatesWithSession(session, autoEval.Templates, autoEnvs, cfg.RedactedPreview)
+	renderedTemplates, tmplSources, err := eb.resolveAutoloadTemplatesWithSession(session, autoEval.Templates, autoEnvs, cfg.RedactedPreview)
 	if err != nil {
 		return nil, err
 	}
+
+	var allSources []MatchedEntrySummary
+	allSources = append(allSources, envSources...)
+	allSources = append(allSources, tmplSources...)
+	allSources = append(allSources, session.DynamicSources()...)
 
 	var finalEnv map[string]string
 	if !cfg.EmptyEnv {
@@ -316,6 +362,8 @@ func (eb *EnvBuilder) BuildEnvForCommandDetails(ctx context.Context, cfg EnvConf
 		ResolvedEnvs:      autoEnvs,
 		Templates:         autoEval.Templates,
 		RenderedTemplates: renderedTemplates,
+		Sources:           allSources,
+		ResolutionTrace:   session.ResolutionTrace(),
 		MaskSecrets:       maskSecrets,
 		Warnings:          session.Warnings(),
 	}, nil

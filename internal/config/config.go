@@ -124,6 +124,7 @@ type Config struct {
 	Keyring    KeyringConfig                  `yaml:"keyring"`
 	Audit      AuditConfig                    `yaml:"audit,omitempty"`
 	Exec       ExecConfig                     `yaml:"exec,omitempty"`
+	Templating TemplatingConfig               `yaml:"templating,omitempty"`
 	Envs       map[string][]VaultSourceConfig `yaml:"envs,omitempty"`
 	Templates  map[string]TemplateConfig      `yaml:"templates,omitempty"`
 	Vaults     map[string]VaultConfig         `yaml:"vaults"`
@@ -330,7 +331,39 @@ const (
 	DefaultExecMaxOutputBytes = 1 << 20
 	// MaxExecMaxOutputBytes is the hard upper limit (16 MiB) for `exec.max_output_bytes`.
 	MaxExecMaxOutputBytes = 16 << 20
+	// DefaultDynamicRefsMaxDepth is the default maximum resolution depth for dynamic references.
+	DefaultDynamicRefsMaxDepth = 32
+	// MaxDynamicRefsMaxDepth is the hard upper limit for `templating.dynamic_refs.max_depth`.
+	MaxDynamicRefsMaxDepth = 128
 )
+
+// TemplatingConfig holds template engine policy configuration.
+type TemplatingConfig struct {
+	DynamicRefs DynamicRefsConfig `yaml:"dynamic_refs,omitempty"`
+}
+
+// DynamicRefsConfig configures opt-in, allowlisted `resolveEnv`, `resolveVault`,
+// and `resolveTemplate` template functions.
+type DynamicRefsConfig struct {
+	Enabled  bool                   `yaml:"enabled"`
+	Allow    DynamicRefsAllowConfig `yaml:"allow,omitempty"`
+	MaxDepth *int                   `yaml:"max_depth,omitempty"`
+}
+
+// DynamicRefsAllowConfig defines per-kind allowlists for dynamic template references.
+type DynamicRefsAllowConfig struct {
+	Envs      []string `yaml:"envs,omitempty"`
+	Templates []string `yaml:"templates,omitempty"`
+	Vaults    []string `yaml:"vaults,omitempty"`
+}
+
+// EffectiveMaxDepth returns the configured max_depth, or DefaultDynamicRefsMaxDepth when omitted.
+func (d DynamicRefsConfig) EffectiveMaxDepth() int {
+	if d.MaxDepth == nil {
+		return DefaultDynamicRefsMaxDepth
+	}
+	return *d.MaxDepth
+}
 
 // ExecConfig configures the opt-in, allowlisted `exec` template function.
 type ExecConfig struct {
@@ -439,10 +472,10 @@ func DefaultConfigPath() (string, error) {
 // Load reads and parses a YAML configuration file.
 // Returns an empty Config with initialized maps if the file does not exist.
 func Load(path string) (*Config, error) {
-	return load(path, true)
+	return load(path)
 }
 
-func load(path string, resolveTemplates bool) (*Config, error) {
+func load(path string) (*Config, error) {
 	cfg := &Config{
 		Envs:   make(map[string][]VaultSourceConfig),
 		Vaults: make(map[string]VaultConfig),
@@ -551,30 +584,17 @@ func load(path string, resolveTemplates bool) (*Config, error) {
 		cfg.Templates = make(map[string]TemplateConfig)
 	}
 
-	// Process templates: expand path and read file for template-driver entries
-	if resolveTemplates {
-		for tmplName, tmpl := range cfg.Templates {
-			if tmpl.EffectiveDriver() == "template" {
-				if tmpl.Path != "" {
-					expandedPath := expandHome(tmpl.Path)
-					if !filepath.IsAbs(expandedPath) && cfg.ConfigPath != "" {
-						baseDir := filepath.Dir(cfg.ConfigPath)
-						expandedPath = filepath.Join(baseDir, expandedPath)
-					}
-					expandedPath = filepath.Clean(expandedPath)
-					data, err := os.ReadFile(expandedPath)
-					if err != nil {
-						return nil, fmt.Errorf("template %q: failed to read path %q: %w", tmplName, tmpl.Path, err)
-					}
-					tmpl.Template = string(data)
-					tmpl.Path = expandedPath
-				}
-				if tmpl.Template == "" {
-					return nil, fmt.Errorf("template %q: template content is empty", tmplName)
-				}
+	// Normalize template file paths lazily without reading files during config.Load.
+	for tmplName, tmpl := range cfg.Templates {
+		if tmpl.Path != "" {
+			expandedPath := expandHome(tmpl.Path)
+			if !filepath.IsAbs(expandedPath) && cfg.ConfigPath != "" {
+				baseDir := filepath.Dir(cfg.ConfigPath)
+				expandedPath = filepath.Join(baseDir, expandedPath)
 			}
-			cfg.Templates[tmplName] = tmpl
+			tmpl.Path = filepath.Clean(expandedPath)
 		}
+		cfg.Templates[tmplName] = tmpl
 	}
 
 	// Validate vault settings

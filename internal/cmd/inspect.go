@@ -23,26 +23,29 @@ type InspectSourceReport struct {
 	Tags       []string           `json:"tags,omitempty" yaml:"tags,omitempty"`
 	OutputKeys []string           `json:"output_keys,omitempty" yaml:"output_keys,omitempty"`
 	Traces     []engine.RuleTrace `json:"traces,omitempty" yaml:"traces,omitempty"`
+	Via        string             `json:"via,omitempty" yaml:"via,omitempty"`
 }
 
 // InspectEnvReport is the strictly redacted output of `cloakenv inspect env <name>`.
 type InspectEnvReport struct {
-	Kind     string                `json:"kind" yaml:"kind"`
-	Name     string                `json:"name" yaml:"name"`
-	Sources  []InspectSourceReport `json:"sources" yaml:"sources"`
-	Env      map[string]string     `json:"env" yaml:"env"`
-	Warnings []string              `json:"warnings,omitempty" yaml:"warnings,omitempty"`
+	Kind            string                       `json:"kind" yaml:"kind"`
+	Name            string                       `json:"name" yaml:"name"`
+	Sources         []InspectSourceReport        `json:"sources" yaml:"sources"`
+	ResolutionTrace []engine.ResolutionTraceStep `json:"resolution_trace,omitempty" yaml:"resolution_trace,omitempty"`
+	Env             map[string]string            `json:"env" yaml:"env"`
+	Warnings        []string                     `json:"warnings,omitempty" yaml:"warnings,omitempty"`
 }
 
 // InspectTemplateReport is the strictly redacted output of `cloakenv inspect template <name>`.
 type InspectTemplateReport struct {
-	Kind         string                `json:"kind" yaml:"kind"`
-	Name         string                `json:"name" yaml:"name"`
-	Driver       string                `json:"driver" yaml:"driver"`
-	ContentBytes int                   `json:"content_bytes" yaml:"content_bytes"`
-	Sources      []InspectSourceReport `json:"sources" yaml:"sources"`
-	Entries      []map[string]string   `json:"entries" yaml:"entries"`
-	Warnings     []string              `json:"warnings,omitempty" yaml:"warnings,omitempty"`
+	Kind            string                       `json:"kind" yaml:"kind"`
+	Name            string                       `json:"name" yaml:"name"`
+	Driver          string                       `json:"driver" yaml:"driver"`
+	ContentBytes    int                          `json:"content_bytes" yaml:"content_bytes"`
+	Sources         []InspectSourceReport        `json:"sources" yaml:"sources"`
+	ResolutionTrace []engine.ResolutionTraceStep `json:"resolution_trace,omitempty" yaml:"resolution_trace,omitempty"`
+	Entries         []map[string]string          `json:"entries" yaml:"entries"`
+	Warnings        []string                     `json:"warnings,omitempty" yaml:"warnings,omitempty"`
 }
 
 // InspectTemplateDeliveryReport captures template delivery metadata without plaintext content.
@@ -59,11 +62,13 @@ type InspectTemplateDeliveryReport struct {
 
 // InspectRunReport is the strictly redacted output of `cloakenv inspect run -- <cmd>`.
 type InspectRunReport struct {
-	Kind      string                          `json:"kind" yaml:"kind"`
-	Command   []string                        `json:"command" yaml:"command"`
-	Env       map[string]string               `json:"env" yaml:"env"`
-	Templates []InspectTemplateDeliveryReport `json:"templates" yaml:"templates"`
-	Warnings  []string                        `json:"warnings,omitempty" yaml:"warnings,omitempty"`
+	Kind            string                          `json:"kind" yaml:"kind"`
+	Command         []string                        `json:"command" yaml:"command"`
+	Env             map[string]string               `json:"env" yaml:"env"`
+	Templates       []InspectTemplateDeliveryReport `json:"templates" yaml:"templates"`
+	Sources         []InspectSourceReport           `json:"sources,omitempty" yaml:"sources,omitempty"`
+	ResolutionTrace []engine.ResolutionTraceStep    `json:"resolution_trace,omitempty" yaml:"resolution_trace,omitempty"`
+	Warnings        []string                        `json:"warnings,omitempty" yaml:"warnings,omitempty"`
 }
 
 // InspectOverviewReport summarizes configured vaults, envs, templates, and autoload match patterns.
@@ -198,6 +203,7 @@ func Inspect(args []string, cfg *config.Config, stdout, stderr io.Writer) int {
 
 func runInspectEnv(ctx context.Context, orch *engine.Orchestrator, name, format string, stdout, stderr io.Writer) int {
 	session := orch.NewTemplateSession(ctx, true)
+	defer session.Close()
 	res, err := orch.EnvsBuilder().BuildDetailedWithSession(session, name)
 	if err != nil {
 		fmt.Fprintf(stderr, "Inspect env failed: %v\n", err)
@@ -210,11 +216,12 @@ func runInspectEnv(ctx context.Context, orch *engine.Orchestrator, name, format 
 	}
 
 	report := InspectEnvReport{
-		Kind:     "env",
-		Name:     name,
-		Sources:  toInspectSourceReports(res.Sources),
-		Env:      redactedEnv,
-		Warnings: res.Warnings,
+		Kind:            "env",
+		Name:            name,
+		Sources:         toInspectSourceReports(res.Sources),
+		ResolutionTrace: slices.Clone(res.ResolutionTrace),
+		Env:             redactedEnv,
+		Warnings:        res.Warnings,
 	}
 
 	if err := writeInspectOutput(stdout, format, report, formatEnvReportText(report)); err != nil {
@@ -226,6 +233,7 @@ func runInspectEnv(ctx context.Context, orch *engine.Orchestrator, name, format 
 
 func runInspectTemplate(ctx context.Context, orch *engine.Orchestrator, name, format string, stdout, stderr io.Writer) int {
 	session := orch.NewTemplateSession(ctx, true)
+	defer session.Close()
 	res, err := orch.TemplatesRenderer().RenderDetailedWithSession(session, name)
 	if err != nil {
 		fmt.Fprintf(stderr, "Inspect template failed: %v\n", err)
@@ -242,13 +250,14 @@ func runInspectTemplate(ctx context.Context, orch *engine.Orchestrator, name, fo
 	}
 
 	report := InspectTemplateReport{
-		Kind:         "template",
-		Name:         name,
-		Driver:       res.Driver,
-		ContentBytes: len(res.Content),
-		Sources:      toInspectSourceReports(res.Sources),
-		Entries:      redactedEntries,
-		Warnings:     res.Warnings,
+		Kind:            "template",
+		Name:            name,
+		Driver:          res.Driver,
+		ContentBytes:    len(res.Content),
+		Sources:         toInspectSourceReports(res.Sources),
+		ResolutionTrace: slices.Clone(res.ResolutionTrace),
+		Entries:         redactedEntries,
+		Warnings:        res.Warnings,
 	}
 
 	if err := writeInspectOutput(stdout, format, report, formatTemplateReportText(report)); err != nil {
@@ -317,11 +326,13 @@ func runInspectCommand(ctx context.Context, orch *engine.Orchestrator, cmdArgs [
 	}
 
 	report := InspectRunReport{
-		Kind:      "run",
-		Command:   displayCmd,
-		Env:       redactedEnv,
-		Templates: templates,
-		Warnings:  details.Warnings,
+		Kind:            "run",
+		Command:         displayCmd,
+		Env:             redactedEnv,
+		Templates:       templates,
+		Sources:         toInspectSourceReports(details.Sources),
+		ResolutionTrace: slices.Clone(details.ResolutionTrace),
+		Warnings:        details.Warnings,
 	}
 
 	if err := writeInspectOutput(stdout, format, report, formatRunReportText(report)); err != nil {
@@ -393,6 +404,7 @@ func toInspectSourceReports(sources []engine.MatchedEntrySummary) []InspectSourc
 			Tags:       slices.Clone(s.Tags),
 			OutputKeys: slices.Clone(s.OutputKeys),
 			Traces:     slices.Clone(s.Traces),
+			Via:        s.Via,
 		})
 	}
 	return out
@@ -433,6 +445,7 @@ func formatEnvReportText(r InspectEnvReport) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Env: %s\n", r.Name)
 	formatSourcesText(&b, r.Sources)
+	formatResolutionTraceText(&b, r.ResolutionTrace)
 	b.WriteString("Generated variables:\n")
 	if len(r.Env) == 0 {
 		b.WriteString("  (none)\n")
@@ -449,6 +462,7 @@ func formatTemplateReportText(r InspectTemplateReport) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Template: %s (driver=%s, content_bytes=%d)\n", r.Name, r.Driver, r.ContentBytes)
 	formatSourcesText(&b, r.Sources)
+	formatResolutionTraceText(&b, r.ResolutionTrace)
 	fmt.Fprintf(&b, "Post-rules entries (%d):\n", len(r.Entries))
 	if len(r.Entries) == 0 {
 		b.WriteString("  (none)\n")
@@ -497,8 +511,26 @@ func formatRunReportText(r InspectRunReport) string {
 			fmt.Fprintf(&b, "  %s (%s)\n", t.Template, strings.Join(parts, ", "))
 		}
 	}
+	if len(r.Sources) > 0 {
+		formatSourcesText(&b, r.Sources)
+	}
+	formatResolutionTraceText(&b, r.ResolutionTrace)
 	formatWarningsText(&b, r.Warnings)
 	return b.String()
+}
+
+func formatResolutionTraceText(b *strings.Builder, trace []engine.ResolutionTraceStep) {
+	if len(trace) == 0 {
+		return
+	}
+	b.WriteString("Resolution trace:\n")
+	for _, step := range trace {
+		if step.Query != "" {
+			fmt.Fprintf(b, "  - [depth=%d] %s %q query=%q via=%s\n", step.Depth, step.Kind, step.Name, step.Query, step.Via)
+		} else {
+			fmt.Fprintf(b, "  - [depth=%d] %s %q via=%s\n", step.Depth, step.Kind, step.Name, step.Via)
+		}
+	}
 }
 
 func formatWarningsText(b *strings.Builder, warnings []string) {
@@ -531,6 +563,9 @@ func formatSourcesText(b *strings.Builder, sources []InspectSourceReport) {
 		}
 		if len(s.OutputKeys) > 0 {
 			fmt.Fprintf(b, " keys=[%s]", strings.Join(s.OutputKeys, ", "))
+		}
+		if s.Via != "" {
+			fmt.Fprintf(b, " via=%s", s.Via)
 		}
 		b.WriteString("\n")
 	}

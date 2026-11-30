@@ -1172,3 +1172,180 @@ func TestValidate_ExecPolicyAndContexts(t *testing.T) {
 		}
 	})
 }
+
+func TestValidate_DynamicRefsPolicyAndQueryPurity(t *testing.T) {
+	tempDir := t.TempDir()
+
+	t.Run("valid dynamic_refs config passes strict validation", func(t *testing.T) {
+		yamlCfg := `
+vaults:
+  work:
+    provider: env
+envs:
+  app_env:
+    - vault: work
+      rules:
+        - type: pass
+          include: ["FOO"]
+templates:
+  base:
+    driver: template
+    template: '{{ resolveEnv "app_env" }}'
+  main:
+    driver: template
+    template: '{{ resolveTemplate "base" }} {{ resolveVault "env" }} {{ resolveVault "keyring" }}'
+templating:
+  dynamic_refs:
+    enabled: true
+    allow:
+      envs: ["app_env"]
+      templates: ["*"]
+      vaults: ["work", "env", "keyring"]
+    max_depth: 64
+`
+		p := filepath.Join(tempDir, "valid_dyn.yaml")
+		if err := os.WriteFile(p, []byte(yamlCfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		res, err := Validate(p, true)
+		if err != nil {
+			t.Fatalf("Validate failed: %v", err)
+		}
+		if !res.IsValid() || len(res.Warnings) != 0 {
+			t.Fatalf("expected valid config with no warnings, got errors=%v warnings=%v", res.Errors, res.Warnings)
+		}
+	})
+
+	cases := []struct {
+		name    string
+		yaml    string
+		wantErr string
+	}{
+		{
+			name:    "non-bool enabled rejected",
+			yaml:    "templating:\n  dynamic_refs:\n    enabled: \"yes\"\n",
+			wantErr: "templating.dynamic_refs.enabled: must be a boolean",
+		},
+		{
+			name:    "unknown dynamic_refs field rejected in strict mode",
+			yaml:    "templating:\n  dynamic_refs:\n    enabled: false\n    bogus: true\n",
+			wantErr: "schema validation error",
+		},
+		{
+			name:    "max_depth below 1 rejected",
+			yaml:    "templating:\n  dynamic_refs:\n    enabled: true\n    max_depth: 0\n",
+			wantErr: "templating.dynamic_refs.max_depth: must be at least 1",
+		},
+		{
+			name:    "max_depth above 128 rejected",
+			yaml:    "templating:\n  dynamic_refs:\n    enabled: true\n    max_depth: 129\n",
+			wantErr: "exceeds maximum 128",
+		},
+		{
+			name:    "unknown env in allow rejected",
+			yaml:    "templating:\n  dynamic_refs:\n    enabled: true\n    allow:\n      envs: [\"missing_env\"]\n",
+			wantErr: `unknown env "missing_env"`,
+		},
+		{
+			name:    "unknown template in allow rejected",
+			yaml:    "templating:\n  dynamic_refs:\n    enabled: true\n    allow:\n      templates: [\"missing_tmpl\"]\n",
+			wantErr: `unknown template "missing_tmpl"`,
+		},
+		{
+			name:    "unknown vault in allow rejected",
+			yaml:    "templating:\n  dynamic_refs:\n    enabled: true\n    allow:\n      vaults: [\"missing_vault\"]\n",
+			wantErr: `unknown vault "missing_vault"`,
+		},
+		{
+			name:    "glob pattern in allow rejected",
+			yaml:    "templating:\n  dynamic_refs:\n    enabled: true\n    allow:\n      envs: [\"app_*\"]\n",
+			wantErr: "globs are not allowed",
+		},
+		{
+			name:    "resolveEnv in query rejected even in untaken branch",
+			yaml:    "envs:\n  e:\n    - vault: env\n      query: '{{ if false }}{{ resolveEnv \"e\" }}{{ end }}true'\n",
+			wantErr: "resolveEnv is not allowed in query context",
+		},
+		{
+			name:    "resolveVault in query rejected",
+			yaml:    "envs:\n  e:\n    - vault: env\n      query: '{{ resolveVault \"env\" }}'\n",
+			wantErr: "resolveVault is not allowed in query context",
+		},
+		{
+			name:    "resolveTemplate in query rejected",
+			yaml:    "envs:\n  e:\n    - vault: env\n      query: '{{ resolveTemplate \"t\" }}'\n",
+			wantErr: "resolveTemplate is not allowed in query context",
+		},
+		{
+			name:    "resolveEnv in set key rejected",
+			yaml:    "envs:\n  e:\n    - vault: env\n      rules:\n        - type: set\n          values:\n            '{{ resolveEnv \"e\" }}': \"val\"\n",
+			wantErr: "resolveEnv is not allowed in set key context",
+		},
+		{
+			name:    "resolveTemplate in match value rejected",
+			yaml:    "envs:\n  e:\n    - vault: env\n      rules:\n        - type: match\n          match: \"^A$\"\n          key: \"A\"\n          value: '{{ resolveTemplate \"t\" }}'\n",
+			wantErr: "resolveTemplate is not allowed in match value context",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(tempDir, "dyn_"+strings.ReplaceAll(tc.name, " ", "_")+".yaml")
+			if err := os.WriteFile(p, []byte(tc.yaml), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			res, err := Validate(p, true)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			joined := strings.Join(res.Errors, "\n")
+			if !strings.Contains(joined, tc.wantErr) {
+				t.Errorf("expected error containing %q, got errors:\n%s", tc.wantErr, joined)
+			}
+		})
+	}
+}
+
+func TestBuildStaticReferenceGraph_EdgesDynamicAndCycles(t *testing.T) {
+	cfg := &Config{
+		Envs: map[string][]VaultSourceConfig{
+			"env_b": {
+				{
+					Vault: "env",
+					Rules: []RuleConfig{
+						{
+							Type: "set",
+							Values: map[string]string{
+								"FROM_T": `{{ resolveTemplate "tmpl_a" }}`,
+							},
+						},
+					},
+				},
+			},
+		},
+		Templates: map[string]TemplateConfig{
+			"tmpl_a": {
+				Driver:   "template",
+				Template: `{{ resolveEnv "env_b" }}{{ resolveVault "work" }}{{ resolveEnv .dyn_name }}`,
+			},
+			"tmpl_missing": {
+				Driver: "template",
+				Path:   filepath.Join(t.TempDir(), "does-not-exist.tmpl"),
+			},
+		},
+	}
+
+	graph := BuildStaticReferenceGraph(cfg)
+	if len(graph.Edges) != 3 {
+		t.Fatalf("expected 3 static edges, got %+v", graph.Edges)
+	}
+	if len(graph.DynamicRefs) != 1 || graph.DynamicRefs[0].TargetKind != "env" {
+		t.Fatalf("expected 1 dynamic env ref, got %+v", graph.DynamicRefs)
+	}
+	if len(graph.Cycles) != 1 {
+		t.Fatalf("expected 1 static cycle, got %+v", graph.Cycles)
+	}
+	if len(graph.MissingTemplatePaths) != 1 || graph.MissingTemplatePaths[0].Template != "tmpl_missing" {
+		t.Fatalf("expected 1 missing template path, got %+v", graph.MissingTemplatePaths)
+	}
+}
