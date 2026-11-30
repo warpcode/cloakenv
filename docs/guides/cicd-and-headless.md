@@ -86,4 +86,4 @@ jobs:
 ```
 
 > [!TIP]
-> Running `cloakenv -c ./ci/cloakenv.yaml doctor --strict` in PR checks catches YAML typos, invalid regexes, template syntax errors, and legacy config keys before merge.
+> Running `cloakenv -c ./ci/cloakenv.yaml doctor --strict` in PR checks catches YAML typos, invalid regexes, template syntax errors, and unsupported config keys before merge.

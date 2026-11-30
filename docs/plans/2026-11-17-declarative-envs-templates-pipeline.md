@@ -116,7 +116,7 @@ autoload:
   - [x] Given a KeePass entry with `Title: "OpenAI"`, `Password: "sk-123"`, and `Tags: ["ai"]`, when retrieved from the vault, then the raw `Entry` contains `"title"`, `"password"`, `"Password"`, and `"tags"` at the top level with no `.meta`, `.attributes`, `.orig`, or `.output` wrappers.
   - [x] Given `vault: env` with `OPENAI_API_KEY=sk-123` and `PATH=/usr/bin`, when retrieved, then a single `Entry` map is returned containing those keys untouched.
   - [x] Given `env` or `keyring` referenced in `envs:` or `templates:` without a declaration in `vaults:`, when `config.Load` and engine initialization run, then they resolve implicitly as built-in providers.
-  - [x] Given a `vaults:` block containing any legacy key (`include_fields`, `exclude_fields`, `mapping`, `key_format`, `attributes`, `searchable`, `resolve_values`, `entities`, `single_entity`, `entity_name`, `entities_root_key`, `source_vaults`), when `config.Validate` / `cloakenv doctor` runs, then validation rejects the key with an error message pointing to its replacement.
+  - [x] Given a `vaults:` block containing any removed key (`include_fields`, `exclude_fields`, `mapping`, `key_format`, `attributes`, `searchable`, `resolve_values`, `entities`, `single_entity`, `entity_name`, `entities_root_key`, `source_vaults`), when `config.Validate` / `cloakenv doctor` runs, then validation rejects the key with an error message pointing to its replacement.
 
 ### `REQ-002`: Go Template `query:` Selection & Removal of `expr-lang/expr` [Accepted] — P0
 - **Depends On**: `G-002`, `REQ-001`
@@ -177,7 +177,6 @@ autoload:
 | **#478** | Autoload | Update `autoload` schema to consume `envs:` (strings + inline maps) and `templates:` | Done (Closed) |
 | **#474** | Runner | Implement `autoload` template delivery (`env`, `env_path`, `path`) + zero-on-exit cleanup | Done (Closed) |
 | **#473** | CLI | Remove `get`/`show`/`search`/`set`/`delete`/`sync` + ad-hoc `run` flags; add redacted `inspect` | Done (Closed) |
-| **#479** | Cleanup | Remove legacy single-secret URI resolver, `sync` engine, and `template_parser.go` | Done (Closed) |
 
 ---
 

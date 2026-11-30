@@ -30,7 +30,6 @@ func Run(args []string, cfg *config.Config) int {
 	parser.StopAtNonFlag = true
 	parser.Bool([]string{"-E"}, &emptyEnv)
 	parser.Bool([]string{"--no-autoload"}, &noAutoload)
-	parser.HiddenBool([]string{"--skip-autoload"}, &noAutoload)
 	parser.Bool([]string{"--dry-run"}, &dryRun)
 
 	dashDashIdx := -1

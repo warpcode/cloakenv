@@ -105,6 +105,7 @@ Whenever a Pull Request **adds, modifies, or removes** any feature, provider, CL
 1. **User & Operator Guides (`docs/`)**: Update affected pages across `docs/getting-started/`, `docs/providers/`, `docs/pipeline/`, `docs/execution/`, `docs/cli/`, `docs/security/`, `docs/guides/`, and `docs/reference/` (including [`docs/README.md`](docs/README.md) if new pages are added).
 2. **Overview & Examples**: Update [`README.md`](README.md) and [`examples/config.yaml`](examples/config.yaml) when user-facing features, CLI commands, `Makefile` targets, or configuration schemas change.
 3. **Architecture & Agent Contracts**: Update [`AGENTS.md`](AGENTS.md) and relevant records in `docs/adr/` or `docs/plans/` if package boundaries, security invariants, or architectural decisions change.
+4. **Terminology Consistency**: Do not describe unreleased or removed behaviour as a prior-product compatibility layer; use "removed", "unsupported", or "not provided" (enforced by `scripts/check-terminology.sh` via `make agents-check`).
 
 ---
 

@@ -2,7 +2,7 @@
 
 This document records critical invariants and historical regression patterns across `cloakenv`'s read-only providers, declarative `RuleEngine`, template renderer, runner delivery, and zero-leak CLI.
 
-> **Historical Note (Epic #467):** The legacy 4-layer provider decorator chain (`FilteringProvider` -> `MappingProvider` -> `KeyFormatProvider` -> `AttributesProvider`), `custom_vault`, `search://`, Expr queries, and URI template interpolation (`get`/`entry`/`search`/`include`/`includeFile`/`exec`) were permanently retired in Epic #467. All transformation logic now lives exclusively in `internal/engine/rules.go` and `internal/engine/output_pipeline.go`.
+> **Pipeline Boundary Invariant:** All transformation logic lives exclusively in `internal/engine/rules.go` and `internal/engine/output_pipeline.go`. Do not reintroduce provider decorator wrappers (`FilteringProvider`, `MappingProvider`, `KeyFormatProvider`, `AttributesProvider`), `custom_vault`, `search://`, Expr queries, or URI template interpolation (`get`, `entry`, `search`, `include`, `includeFile`, `exec`).
 
 ---
 

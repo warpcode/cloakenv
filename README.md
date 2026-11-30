@@ -58,7 +58,7 @@ For full guides, provider deep-dives, rule engine examples, cookbooks, and confi
 | **[Execution & Delivery](docs/execution/autoload.md)** | [Autoloading](docs/execution/autoload.md), [Ephemeral Delivery](docs/execution/template-delivery.md), [Stream Masking](docs/execution/stream-masking.md) |
 | **[CLI & Security](docs/cli/README.md)** | [CLI Reference](docs/cli/README.md), [Threat Model](docs/security/threat-model.md), [Audit Logging](docs/security/audit-logging.md) |
 | **[Usage Guides](docs/guides/ai-agents-and-litellm.md)** | [AI Agents & LiteLLM](docs/guides/ai-agents-and-litellm.md), [Cloud & Kubernetes](docs/guides/cloud-and-kubernetes.md), [Shell Integration](docs/guides/shell-integration.md), [CI/CD](docs/guides/cicd-and-headless.md), [Troubleshooting](docs/guides/troubleshooting.md) |
-| **[Reference](docs/reference/config-schema.md)** | [Config Schema](docs/reference/config-schema.md), [Migration Guide](docs/reference/migration-guide.md), [ADRs](docs/adr/README.md), [Plans](docs/plans/README.md) |
+| **[Reference](docs/reference/config-schema.md)** | [Config Schema](docs/reference/config-schema.md), [ADRs](docs/adr/README.md), [Plans](docs/plans/README.md) |
 
 ---
 
@@ -427,7 +427,7 @@ All template expressions compile with `.Option("missingkey=error")` and accept o
   - `join <sep> <slice>` — Joins string or any slices
   - `shquote` / `shellQuote` — POSIX single-quote escapes a string
 
-Legacy URI/file/command template functions (`get`, `tryGet`, `entry`, `search`, `include`, `includeFile`, `exec`) are permanently removed.
+Unsupported template functions: `get`, `tryGet`, `entry`, `search`, `include`, `includeFile`, `exec`, and `${...}` interpolation are not provided; templates cannot perform ad-hoc vault lookups, read arbitrary files, or spawn subprocesses.
 
 ---
 
@@ -448,7 +448,7 @@ autoload:
         persist: false
 ```
 
-- `envs[]` items accept named `envs:` keys or inline `KEY: VALUE` maps (values may reference previously resolved variables via pure Go templates).
+- `envs[]` items accept named `envs:` keys or inline `KEY: VALUE` maps (values may reference earlier resolved variables via pure Go templates).
 - `templates[]` deliveries support:
   - `env`: Export rendered content directly into an environment variable
   - `env_path`: Write rendered content to a secure `0600` file (preferring `/dev/shm` when `path` is omitted), export its path in the target variable, and zero + unlink on exit unless `persist: true`

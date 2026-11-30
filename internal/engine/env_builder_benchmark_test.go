@@ -29,7 +29,7 @@ func benchmarkFormatSizes(b *testing.B, size int) {
 		finalEnv[fmt.Sprintf("ENV_VAR_KEY_%d", i)] = fmt.Sprintf("env_var_value_%d", i)
 	}
 
-	b.Run("Legacy_Baseline", func(b *testing.B) {
+	b.Run("SortBaseline", func(b *testing.B) {
 		b.ResetTimer()
 		b.ReportAllocs()
 		for range b.N {

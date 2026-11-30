@@ -23,18 +23,18 @@ Or check `.output` if you are referencing a key produced by an earlier rule in t
 
 ---
 
-## 2. Legacy Vault Key Rejected (`config.Validate`)
+## 2. Unsupported Vault Key Rejected (`config.Validate`)
 
 **Symptom**:
 ```text
-vault "work": legacy key "include_fields" is no longer supported (use 'rules:' with 'type: pass' and 'include:' inside 'envs:' or 'templates:')
+vault "work": unsupported key "include_fields" (use 'rules:' with 'type: pass' and 'include:' inside 'envs:' or 'templates:')
 ```
 
 **Cause**:
-Vaults are pure read-only retrievers. Filtering, mapping, formatting, and computed attributes moved from `vaults:` to `rules:` inside `envs:` and `templates:`.
+Vaults are pure read-only retrievers. Filtering, mapping, formatting, and computed attributes belong in `rules:` inside `envs:` and `templates:`.
 
 **Resolution**:
-Follow the [Migration Guide](../reference/migration-guide.md) to move `include_fields`, `exclude_fields`, `mapping`, `key_format`, and `attributes` into `envs:` / `templates:`.
+Move `include_fields`, `exclude_fields`, `mapping`, `key_format`, and `attributes` into `rules:` inside `envs:` or `templates:`. See [Unsupported Configuration Keys](../reference/config-schema.md#6-unsupported-configuration-keys) for the full key replacement table.
 
 ---
 

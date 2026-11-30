@@ -29,7 +29,7 @@ func (vr *ValidationResult) IsValid() bool {
 	return len(vr.Errors) == 0
 }
 
-var legacyVaultKeys = map[string]string{
+var unsupportedVaultKeys = map[string]string{
 	"include_fields":    "use 'rules:' with 'type: pass' and 'include:' inside 'envs:' or 'templates:'",
 	"exclude_fields":    "use 'rules:' with 'type: pass' and 'exclude:' inside 'envs:' or 'templates:'",
 	"mapping":           "use 'rules:' with 'type: match' inside 'envs:' or 'templates:'",
@@ -73,10 +73,10 @@ func Validate(configPath string, strict bool) (*ValidationResult, error) {
 		}
 	}
 
-	// Reject legacy vault output/transformation keys (and unknown template keys in strict mode) via raw YAML AST inspection
+	// Reject unsupported vault output/transformation keys (and unknown template keys in strict mode) via raw YAML AST inspection
 	var rawDoc goyaml.Node
 	if err := goyaml.Unmarshal(data, &rawDoc); err == nil && len(rawDoc.Content) > 0 {
-		checkLegacyVaultKeys(rawDoc.Content[0], res)
+		checkUnsupportedVaultKeys(rawDoc.Content[0], res)
 		if strict {
 			checkStrictTemplateKeys(rawDoc.Content[0], res)
 		}
@@ -478,7 +478,7 @@ func checkStrictTemplateKeys(doc *goyaml.Node, res *ValidationResult) {
 	}
 }
 
-func checkLegacyVaultKeys(doc *goyaml.Node, res *ValidationResult) {
+func checkUnsupportedVaultKeys(doc *goyaml.Node, res *ValidationResult) {
 	doc = derefYAMLNode(doc)
 	if doc == nil || doc.Kind != goyaml.MappingNode {
 		return
@@ -499,8 +499,8 @@ func checkLegacyVaultKeys(doc *goyaml.Node, res *ValidationResult) {
 			}
 			for k := 0; k+1 < len(vaultMap.Content); k += 2 {
 				fieldKey := vaultMap.Content[k].Value
-				if hint, isLegacy := legacyVaultKeys[fieldKey]; isLegacy {
-					res.Errors = append(res.Errors, fmt.Sprintf("vault %q: legacy key %q is no longer supported (%s)", vaultName, fieldKey, hint))
+				if hint, isUnsupported := unsupportedVaultKeys[fieldKey]; isUnsupported {
+					res.Errors = append(res.Errors, fmt.Sprintf("vault %q: unsupported key %q (%s)", vaultName, fieldKey, hint))
 				}
 			}
 		}

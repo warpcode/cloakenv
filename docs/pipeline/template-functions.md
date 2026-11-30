@@ -3,7 +3,7 @@
 All template expressions in `query:`, `rules:`, `templates:`, and `autoload:` execute via Go's standard library `text/template` with `.Option("missingkey=error")` and a curated `FuncMap` of pure, side-effect-free functions.
 
 > [!IMPORTANT]
-> Legacy impure template functions (`get`, `tryGet`, `entry`, `search`, `include`, `includeFile`, `exec`) and `${...}` interpolation are permanently removed. Templates cannot read arbitrary files, spawn subprocesses, or perform ad-hoc vault lookups.
+> Unsupported functions (`get`, `tryGet`, `entry`, `search`, `include`, `includeFile`, `exec`) and `${...}` interpolation are not provided. Templates cannot read arbitrary files, spawn subprocesses, or perform ad-hoc vault lookups.
 
 ---
 
