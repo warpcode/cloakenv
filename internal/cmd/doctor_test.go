@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -369,7 +370,11 @@ func TestDoctorCmd_ExecPolicyChecksWithoutExecuting(t *testing.T) {
 	t.Setenv("LocalAppData", tempDir)
 
 	markerFile := filepath.Join(tempDir, "executed.marker")
-	helperBin := filepath.Join(tempDir, "allow-tool")
+	helperName := "allow-tool"
+	if runtime.GOOS == "windows" {
+		helperName += ".exe"
+	}
+	helperBin := filepath.Join(tempDir, helperName)
 	if err := os.WriteFile(helperBin, []byte("#!/bin/sh\ntouch "+markerFile+"\n"), 0755); err != nil {
 		t.Fatal(err)
 	}

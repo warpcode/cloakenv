@@ -100,7 +100,6 @@ flowchart LR
 | Document | Description |
 |---|---|
 | [Configuration Schema Reference](reference/config-schema.md) | Complete field-by-field specification for `config.yaml` |
-| [Migration Guide (to ADR-0003)](reference/migration-guide.md) | Upgrading legacy `vaults:` keys, `expr-lang` queries, and retired CLI commands |
 | [Architecture Decision Records](adr/README.md) | Design decisions and supersession history (`ADR-0001` – `ADR-0004`) |
 | [Technical Plans](plans/README.md) | Feature implementation specifications and status |
 

@@ -36,7 +36,7 @@ func NewRuleEngine() *RuleEngine {
 	}
 }
 
-// EntryToRawMap adapts a legacy provider.Entry struct into a flat raw field map
+// EntryToRawMap adapts a provider.Entry struct into a flat raw field map
 // containing top-level attributes and canonical metadata fields (title, path, uuid, tags, group, vault, provider).
 func EntryToRawMap(entry provider.Entry, providerName, vaultName, entryPath string) map[string]any {
 	raw := make(map[string]any, len(entry)+3)

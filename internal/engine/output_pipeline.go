@@ -448,17 +448,6 @@ func (r *TemplatesRenderer) RenderDetailedWithSession(session *TemplateSession, 
 	}, nil
 }
 
-func resolveSources(
-	ctx context.Context,
-	sources []config.VaultSourceConfig,
-	defaultKeyFormat string,
-	fetcher VaultEntryFetcher,
-	rules *RuleEngine,
-) ([]map[string]string, []MatchedEntrySummary, error) {
-	session := NewTemplateSession(ctx, nil, false, nil)
-	return resolveSourcesWithSession(session, sources, defaultKeyFormat, fetcher, rules)
-}
-
 func resolveSourcesWithSession(
 	session *TemplateSession,
 	sources []config.VaultSourceConfig,

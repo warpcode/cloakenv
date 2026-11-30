@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	osexec "os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,29 +23,51 @@ import (
 	"github.com/warpcode/cloakenv/internal/config"
 )
 
-// TestExecHelperProcess acts as a deterministic cross-platform helper binary for
-// exec tests without invoking any shell.
-func TestExecHelperProcess(t *testing.T) {
-	mode := os.Getenv("GO_WANT_EXEC_HELPER")
-	if mode == "" {
-		return
+type execHelperConfig struct {
+	Mode     string            `json:"mode"`
+	ExtraEnv map[string]string `json:"extra_env,omitempty"`
+}
+
+func TestMain(m *testing.M) {
+	if mode := os.Getenv("GO_WANT_EXEC_HELPER"); mode != "" {
+		runExecHelperMode(mode, nil)
+		os.Exit(0)
+	}
+	exePath, err := os.Executable()
+	if err != nil || exePath == "" {
+		exePath = os.Args[0]
+	}
+	if data, readErr := os.ReadFile(exePath + ".helper.json"); readErr == nil {
+		var cfg execHelperConfig
+		if jsonErr := json.Unmarshal(data, &cfg); jsonErr == nil && cfg.Mode != "" {
+			runExecHelperMode(cfg.Mode, cfg.ExtraEnv)
+			os.Exit(0)
+		}
+		os.Exit(2)
+	}
+	os.Exit(m.Run())
+}
+
+func runExecHelperMode(mode string, extraEnv map[string]string) {
+	getEnv := func(k string) string {
+		if v, ok := extraEnv[k]; ok {
+			return v
+		}
+		return os.Getenv(k)
 	}
 
 	switch mode {
 	case "argv-json":
-		var args []string
-		for i, a := range os.Args {
-			if a == "--" {
-				args = os.Args[i+1:]
-				break
-			}
+		args := os.Args[1:]
+		if args == nil {
+			args = []string{}
 		}
 		b, _ := json.Marshal(args)
 		_, _ = os.Stdout.Write(append(b, '\n'))
 		os.Exit(0)
 
 	case "raw-stdout":
-		_, _ = os.Stdout.WriteString(os.Getenv("EXEC_HELPER_OUT"))
+		_, _ = os.Stdout.WriteString(getEnv("EXEC_HELPER_OUT"))
 		os.Exit(0)
 
 	case "template-payload":
@@ -52,21 +77,16 @@ func TestExecHelperProcess(t *testing.T) {
 	case "fail-with-secret":
 		_, _ = os.Stdout.WriteString("SECRET_STDOUT_TOKEN_XYZ\n")
 		_, _ = os.Stderr.WriteString("SECRET_STDERR_TOKEN_XYZ\n")
-		code, _ := strconv.Atoi(os.Getenv("EXEC_HELPER_EXIT"))
+		code, _ := strconv.Atoi(getEnv("EXEC_HELPER_EXIT"))
 		if code == 0 {
 			code = 1
 		}
 		os.Exit(code)
 
 	case "env-dump":
-		envMap := make(map[string]string)
 		for _, kv := range os.Environ() {
-			if k, v, ok := strings.Cut(kv, "="); ok {
-				envMap[k] = v
-			}
+			_, _ = os.Stdout.WriteString(kv + "\n")
 		}
-		b, _ := json.Marshal(envMap)
-		_, _ = os.Stdout.Write(append(b, '\n'))
 		os.Exit(0)
 
 	case "pwd":
@@ -75,6 +95,20 @@ func TestExecHelperProcess(t *testing.T) {
 			os.Exit(2)
 		}
 		_, _ = os.Stdout.WriteString(wd + "\n")
+		os.Exit(0)
+
+	case "pg-sleep":
+		selfExe, err := os.Executable()
+		if err != nil {
+			os.Exit(2)
+		}
+		child := osexec.Command(selfExe)
+		child.Env = append(os.Environ(), "GO_WANT_EXEC_HELPER=sleep")
+		child.Stdout = os.Stdout
+		if err := child.Start(); err != nil {
+			os.Exit(2)
+		}
+		_ = child.Wait()
 		os.Exit(0)
 
 	case "sleep":
@@ -90,11 +124,11 @@ func TestExecHelperProcess(t *testing.T) {
 		}
 
 	case "counter":
-		counterFile := os.Getenv("EXEC_COUNTER_FILE")
+		counterFile := getEnv("EXEC_COUNTER_FILE")
 		if counterFile != "" {
 			data, _ := os.ReadFile(counterFile)
 			n, _ := strconv.Atoi(strings.TrimSpace(string(data)))
-			_ = os.WriteFile(counterFile, []byte(strconv.Itoa(n+1)), 0600)
+			_ = os.WriteFile(counterFile, []byte(strconv.Itoa(n+1)), 0o600)
 		}
 		_, _ = os.Stdout.WriteString("counted-secret-value\n")
 		os.Exit(0)
@@ -102,29 +136,43 @@ func TestExecHelperProcess(t *testing.T) {
 	os.Exit(2)
 }
 
-// buildExecTestHelperScript creates a minimal POSIX wrapper script invoking the
-// compiled test binary in TestExecHelperProcess mode, or returns the test binary
-// directly when args can be passed via environment.
+// buildTestHelperWrapper copies the compiled test binary to dir/name (with .exe
+// on Windows) alongside a .helper.json config so exec tests run native binaries
+// directly without invoking any shell on Unix or Windows.
 func buildTestHelperWrapper(t *testing.T, dir, name, mode string, extraEnv map[string]string) string {
 	t.Helper()
-	binPath := filepath.Join(dir, name)
-	var sb strings.Builder
-	sb.WriteString("#!/bin/sh\n")
-	sb.WriteString("export GO_WANT_EXEC_HELPER=")
-	sb.WriteString(shquote(mode))
-	sb.WriteByte('\n')
-	for k, v := range extraEnv {
-		sb.WriteString("export ")
-		sb.WriteString(k)
-		sb.WriteByte('=')
-		sb.WriteString(shquote(v))
-		sb.WriteByte('\n')
+	if runtime.GOOS == "windows" && !strings.HasSuffix(strings.ToLower(name), ".exe") {
+		name += ".exe"
 	}
-	sb.WriteString("exec ")
-	sb.WriteString(shquote(os.Args[0]))
-	sb.WriteString(" -test.run=^TestExecHelperProcess$ -- \"$@\"\n")
-	if err := os.WriteFile(binPath, []byte(sb.String()), 0755); err != nil {
-		t.Fatalf("failed to write helper wrapper %s: %v", binPath, err)
+	binPath := filepath.Join(dir, name)
+	selfExe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable failed: %v", err)
+	}
+	src, err := os.Open(selfExe)
+	if err != nil {
+		t.Fatalf("failed to open test executable %s: %v", selfExe, err)
+	}
+	defer func() { _ = src.Close() }()
+
+	dst, err := os.OpenFile(binPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		t.Fatalf("failed to create helper binary %s: %v", binPath, err)
+	}
+	if _, err := io.Copy(dst, src); err != nil {
+		_ = dst.Close()
+		t.Fatalf("failed to copy helper binary %s: %v", binPath, err)
+	}
+	if err := dst.Close(); err != nil {
+		t.Fatalf("failed to close helper binary %s: %v", binPath, err)
+	}
+
+	cfgData, err := json.Marshal(execHelperConfig{Mode: mode, ExtraEnv: extraEnv})
+	if err != nil {
+		t.Fatalf("failed to marshal helper config: %v", err)
+	}
+	if err := os.WriteFile(binPath+".helper.json", cfgData, 0o600); err != nil {
+		t.Fatalf("failed to write helper config %s.helper.json: %v", binPath, err)
 	}
 	return binPath
 }
@@ -367,16 +415,32 @@ func TestExec_AllowlistRelativePathErrDotAndAllowArgs(t *testing.T) {
 			t.Fatalf("expected short prefix rejection, got %v", err)
 		}
 	})
+
+	t.Run("allow_args fails closed when binary matches both constrained and unconstrained allow entries", func(t *testing.T) {
+		t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		r := NewExecRunner(config.ExecConfig{
+			Enabled: true,
+			Allow:   []string{allowedPath, "allowed-bin"},
+			AllowArgs: map[string][][]string{
+				"allowed-bin": {{"auth", "token"}},
+			},
+		})
+		s := NewTemplateSession(context.Background(), r, false, nil)
+
+		if _, err := r.Execute(s, allowedPath, "auth", "token"); err != nil {
+			t.Fatalf("expected constrained prefix to pass, got %v", err)
+		}
+		if _, err := r.Execute(s, allowedPath, "repo", "delete"); err == nil || !strings.Contains(err.Error(), "allow_args") {
+			t.Fatalf("expected allow_args rejection when another allow spelling is constrained, got %v", err)
+		}
+	})
 }
 
 func TestExec_TimeoutProcessGroupKillOutputCapAndSanitizedErrors(t *testing.T) {
 	dir := t.TempDir()
 
-	// Process group timeout script spawns a background sleep grandchild holding stdout open.
-	pgScript := filepath.Join(dir, "pg-sleep")
-	if err := os.WriteFile(pgScript, []byte("#!/bin/sh\nsleep 10 &\nwait\n"), 0755); err != nil {
-		t.Fatal(err)
-	}
+	// Process group timeout helper spawns a sleep grandchild holding stdout open.
+	pgScript := buildTestHelperWrapper(t, dir, "pg-sleep", "pg-sleep", nil)
 	floodScript := buildTestHelperWrapper(t, dir, "flood-bin", "flood", nil)
 	failScript := buildTestHelperWrapper(t, dir, "fail-bin", "fail-with-secret", map[string]string{
 		"EXEC_HELPER_EXIT": "7",
@@ -454,17 +518,11 @@ func TestExec_EnvironmentIsolationAndInheritEnvAndCwd(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Use /usr/bin/env (or printenv/sh) directly without shell wrapper for isolation test
-	// so parent's GO_WANT_EXEC_HELPER is not required.
-	envDumpScript := filepath.Join(dir, "dump-env")
-	if err := os.WriteFile(envDumpScript, []byte("#!/bin/sh\n/usr/bin/env\n"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	pwdScript := filepath.Join(dir, "pwd-tool")
-	if err := os.WriteFile(pwdScript, []byte("#!/bin/sh\npwd\n"), 0755); err != nil {
-		t.Fatal(err)
-	}
+	envDumpScript := buildTestHelperWrapper(t, dir, "dump-env", "env-dump", nil)
+	pwdScript := buildTestHelperWrapper(t, dir, "pwd-tool", "pwd", nil)
 
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
 	t.Setenv("PARENT_SECRET_SHOULD_NOT_LEAK", "top-secret-parent")
 	t.Setenv("CLOAKENV_INTERNAL_KEY", "cloak-secret")
 	t.Setenv("CACHE_TOKEN", "cache-tok")
@@ -663,8 +721,9 @@ func TestExec_PreviewModeMemoizationAuditAndMasking(t *testing.T) {
 			t.Fatalf("failed to read audit log: %v", err)
 		}
 		logText := string(rawAudit)
-		if !strings.Contains(logText, `"uri":"exec://counter-bin"`) {
-			t.Fatalf("expected exec://counter-bin in audit log:\n%s", logText)
+		wantURI := `"uri":"exec://` + filepath.Base(counterBin) + `"`
+		if !strings.Contains(logText, wantURI) {
+			t.Fatalf("expected %s in audit log:\n%s", wantURI, logText)
 		}
 		if !strings.Contains(logText, `"outcome":"SUCCESS"`) || !strings.Contains(logText, `"outcome":"DENIED"`) {
 			t.Fatalf("expected SUCCESS and DENIED outcomes in audit log:\n%s", logText)

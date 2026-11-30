@@ -120,4 +120,22 @@ exec:
 | `envs` | `[]AutoloadEnvItem` | Ordered list of named `envs:` strings or inline `map[string]string`. |
 | `templates` | `[]AutoloadTemplateConfig` | List of `{ template, env, env_path, path, persist }`. |
 
+---
+
+## 6. Unsupported Configuration Keys
+
+`vaults:` blocks accept only read-only backend retrieval options. Transformation and projection belong in `envs:` and `templates:`. `config.Validate` and `cloakenv doctor` reject the following unsupported `vaults:` keys with replacement hints:
+
+| Unsupported `vaults:` Key | Replacement in `envs:` / `templates:` |
+|---|---|
+| `include_fields` | `rules: [{ type: pass, include: [...] }]` |
+| `exclude_fields` | `rules: [{ type: pass, exclude: [...] }]` |
+| `key_format` | `rules: [{ type: pass, key_format: env \| snake \| kebab \| none }]` |
+| `mapping` | `rules: [{ type: match, match: ..., key: ..., value: ... }]` |
+| `attributes` | `rules: [{ type: set, values: { ... } }]` |
+| `resolve_values` | `rules:` with Go `text/template` expressions |
+| `searchable` | `query: '{{ ... }}'` inside `envs:` or `templates:` |
+| `source_vaults` | Multiple source items listed directly under `envs:<name>[]` or `templates:<name>.vaults[]` |
+| `entities`, `single_entity`, `entity_name`, `entities_root_key` | Not supported; use supported secret backends with `envs:` / `templates:` |
+
 See [`examples/config.yaml`](../../examples/config.yaml) for a complete, validated example file.

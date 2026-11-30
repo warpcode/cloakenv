@@ -39,7 +39,7 @@ Introduce `TemplateSession` carrying `ctx`, immutable `*ExecRunner`, `preview bo
 ### 3.2 Opt-In `exec:` Policy Schema
 `exec:` is opt-in and disabled by default (`enabled: false`):
 - `enabled` (`bool`, default `false`): must be a YAML boolean; fails closed if used while disabled.
-- `timeout` (`duration`, default `5s`, max `60s`): bounds command execution via `context.WithTimeout` and kills the entire process group (`Setpgid` on Unix; `CREATE_NEW_PROCESS_GROUP` on Windows) plus `WaitDelay`.
+- `timeout` (`duration`, default `5s`, max `60s`): bounds command execution via `context.WithTimeout` and kills the entire process tree (`Setpgid` + negative-PID `SIGKILL` on Unix; `CREATE_NEW_PROCESS_GROUP` + `taskkill /T /F` on Windows) plus `WaitDelay`.
 - `max_output_bytes` (`int`, default `1048576` / 1 MiB, max `16777216` / 16 MiB): enforced with a limited writer that cancels and kills the process group when exceeded.
 - `inherit_env` (`bool`, default `false`): when `false`, child processes receive only `PATH`, `HOME`, and `exec.env`. When `true`, parent variables are inherited except `CLOAKENV_*` and internal cache/keyring token variables (`CACHE_TOKEN`, `CACHE_DISK_TOKEN`, `CACHE_MASTER_KEY`, `KEYRING_TOKEN`, `KEYRING_PASSWORD`, `KEYRING_PASS`).
 - `cwd` (`string`): optional working directory supporting `~` expansion and config-relative anchoring.
@@ -56,7 +56,7 @@ Introduce `TemplateSession` carrying `ctx`, immutable `*ExecRunner`, `preview bo
 
 ### 3.4 Threat Model Notes & Trade-Offs
 - **TOCTOU limitations**: Resolving `exec.LookPath` + `filepath.EvalSymlinks` before `exec.CommandContext` assumes allowlisted binary directories are root/operator-controlled and not writable by untrusted local users between lookup and exec.
-- **Over-masking trade-off (`mask_output: true`)**: Adding raw `exec` stdout to `MaskSecrets` protects structured or partial outputs (such as JSON tokens), at the cost of potentially masking benign substrings if an external command returns common words; operators can set `mask_output: false` if needed.
+- **Over-masking trade-off (`mask_output: true`)**: Registering the full trimmed `exec` stdout string in `MaskSecrets` ensures the whole stdout payload is masked (and extracted sub-values from JSON/YAML are masked when emitted as resolved env or template values), at the cost of potentially masking benign substrings if an external command returns common words; operators can set `mask_output: false` if needed.
 - **Per-session memoization**: Identical `(resolvedPath, args...)` calls within a single resolution session share one concurrent execution via singleflight; cross-run encrypted TTL caching is deferred to a separate change.
 
 ---
