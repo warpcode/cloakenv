@@ -32,13 +32,15 @@ Copies fields from the raw `Entry` matching `include` and `exclude` globs (`path
 | `none` | `UserName` | `UserName` (unchanged) |
 
 ### Reserved Metadata Protection
-Catch-all wildcards (`*`, `**`) automatically **skip** reserved metadata keys (`title`, `path`, `uuid`, `tags`, `group`, `vault`, `provider`) so they do not leak as `TITLE` or `UUID` environment variables. To include a metadata key via `pass`, name it explicitly in `include:`:
+Catch-all wildcards (non-empty strings of `*`, such as `*` or `**`, or omitted `include:`) automatically **skip** reserved metadata keys (`title`, `path`, `uuid`, `tags`, `group`, `vault`, `provider`) so they do not leak as `TITLE` or `UUID` environment variables. To include a metadata key via `pass`, name it explicitly in `include:`:
 
 ```yaml
 - type: pass
   include: ["title", "URL", "UserName"]
   key_format: none
 ```
+
+*(Templated `include:`/`exclude:` patterns containing `{{` reject `exec`, `resolveEnv`, `resolveVault`, and `resolveTemplate`.)*
 
 ---
 
@@ -58,11 +60,11 @@ Filters raw entry fields by key regex (`match`) and/or serialized value regex (`
 - `$0`..`$N` and `${1}`..`${N}` (or `.captures`): Regex capture groups from `match` (for `key`) or `value_match` (for `value`, falling back to `match` captures if `value_match` is unset).
 - `.key`: Original raw field key.
 - `.value`: Original serialized field value.
-- `.output`: Map of keys written by earlier rules on the same entry.
+- `.output`: Snapshot of keys written by **earlier** rules on the same entry (keys written earlier in the same `match` rule are not visible in `.output`).
 - Top-level entry fields: `.title`, `.path`, `.uuid`, `.tags`, `.group`, `.vault`, `.provider`, and any entry attribute.
 
 > [!NOTE]
-> Capture placeholders (`$1`, `${1}`) inside Go templates are safely rewritten before template parsing (`RewriteCapturePlaceholdersForTemplate`) so runtime values containing `{{` can never cause template injection.
+> Capture placeholders (`$1`, `${1}`) inside Go templates are safely rewritten before template parsing (`RewriteCapturePlaceholdersForTemplate`) so runtime values containing `{{` can never cause template injection. `exec`, `resolveEnv`, `resolveVault`, and `resolveTemplate` are rejected in `match` `key` and `value` templates.
 
 ### Examples
 ```yaml
@@ -89,13 +91,14 @@ Evaluates explicit `key: value` template pairs against the entry and `.output`, 
 - type: set
   values:
     "{{ .title | env }}_API_KEY": "{{ .password }}"
-    DATABASE_URL: 'postgres://{{ .UserName }}:{{ .password }}@{{ default "localhost" .URL }}:5432/app'
+    DATABASE_URL: 'postgres://{{ .UserName }}:{{ .password }}@{{ default "localhost" (index . "URL") }}:5432/app'
     APP_ENV: "production"
 ```
 
 ### Rules for `set`
 - Both keys and values in `values:` are evaluated in deterministic sorted key order.
-- Templates can reference any raw entry field (`.password`, `.UserName`), canonical metadata (`.title`, `.tags`), and `.output` (keys produced by earlier `pass`/`match` rules on the same entry).
+- Templates can reference any raw entry field (`.password`, `.UserName`), canonical metadata (`.title`, `.tags`), and `.output` (snapshot of keys produced by **earlier** rules on the same entry).
+- `exec`, `resolveEnv`, `resolveVault`, and `resolveTemplate` are allowed in `set` **values** when opted in, and rejected in `set` **keys**.
 - If a `set` key evaluates to `""`, it is skipped.
 
 ---

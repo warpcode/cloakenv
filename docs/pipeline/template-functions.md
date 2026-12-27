@@ -11,9 +11,9 @@ All template expressions in `query:`, `rules:`, `templates:`, and `autoload:` ex
 
 | Function | Signature | Description & Example |
 |---|---|---|
-| `hasTag` | `hasTag <tag> <tags>` | Case-insensitive membership check against `[]string`, `[]any`, or comma/space-delimited string.<br>`{{ hasTag "prod" .tags }}` |
-| `default` | `default <fallback> <val...>` | Returns the first non-empty value in `<val...>`, or `<fallback>` if all are nil/zero/empty.<br>`{{ default "localhost" .URL }}` |
-| `coalesce` | `coalesce <val...>` | Returns the first non-empty string representation from `<val...>`, or `""`.<br>`{{ coalesce .CUSTOM_HOST .URL "127.0.0.1" }}` |
+| `hasTag` | `hasTag <tag> <tags>` | Case-insensitive membership check against `[]string`, `[]any`, or comma-delimited string.<br>`{{ hasTag "prod" .tags }}` |
+| `default` | `default <fallback> <val...>` | Returns the first non-empty value in `<val...>`, or `<fallback>` if all are nil/zero/empty.<br>`{{ default "localhost" (index . "URL") }}` |
+| `coalesce` | `coalesce <val...>` | Returns the first non-empty string representation from `<val...>`, or `""`.<br>`{{ coalesce (index . "CUSTOM_HOST") (index . "URL") "127.0.0.1" }}` |
 
 *(Go built-in functions `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `and`, `or`, `not`, `index`, `len`, `printf` are also available.)*
 
@@ -23,7 +23,7 @@ All template expressions in `query:`, `rules:`, `templates:`, and `autoload:` ex
 
 | Function | Aliases | Description & Example |
 |---|---|---|
-| `toEnv` | `toKv` | Formats a `map[string]any` or `map[string]string` as sorted `KEY=VALUE` lines, skipping reserved metadata keys (`title`, `path`, `uuid`, `tags`, `group`, `vault`, `provider`, `meta`, `entries`, `attributes`, `original`, `output`).<br>`{{ . | toEnv }}` |
+| `toEnv` | `toKv` | Formats a `map[string]any` or `map[string]string` as sorted `KEY=VALUE` lines, skipping reserved metadata keys (`title`, `path`, `uuid`, `tags`, `group`, `vault`, `provider`, `meta`, `entries`, `attributes`, `original`, `output`).<br>`{{ . \| toEnv }}` |
 | `toJSON` | `toJson`, `json` | Serializes any value to compact JSON.<br>`{{ .entries \| toJSON }}` |
 | `fromJSON` | `fromJson` | Parses a JSON string into Go values (`map[string]any`, `[]any`, etc.).<br>`{{ $cfg := fromJSON .raw_json }}{{ $cfg.host }}` |
 | `toYAML` | `toYaml`, `yaml` | Serializes any value to YAML.<br>`{{ .entries \| toYAML }}` |
@@ -59,7 +59,7 @@ All template expressions in `query:`, `rules:`, `templates:`, and `autoload:` ex
 
 | Function | Signature | Description & Example |
 |---|---|---|
-| `exec` | `exec <exe> [args...]` / `exec <slice>` | Executes an allowlisted binary directly with an argv slice (no shell) when `exec.enabled: true`, returning trimmed stdout (`\r\n`/`\n` stripped). Preview modes (`inspect`, `run --dry-run`) return `<REDACTED:exec>` without executing.<br>`{{ exec "gh" "auth" "token" }}` |
+| `exec` | `exec <exe> [args...]` / `exec <slice>` | Executes an allowlisted binary directly with an argv slice (no shell) when `exec.enabled: true`, returning trimmed stdout (`\r\n`/`\n` stripped; never re-templated). Rejects `nil`, NUL bytes, and composite arg types. Preview modes (`inspect`, `run --dry-run`) return `<REDACTED:exec>` without executing.<br>`{{ exec "gh" "auth" "token" }}` |
 
 ---
 
@@ -68,5 +68,5 @@ All template expressions in `query:`, `rules:`, `templates:`, and `autoload:` ex
 | Function | Signature | Description & Example |
 |---|---|---|
 | `resolveEnv` | `resolveEnv <name>` | Lazily resolves a named `envs:` pipeline and returns its post-rules `map[string]string`. Requires `templating.dynamic_refs.enabled: true` and allowlisting in `allow.envs`.<br>``{{ $e := resolveEnv "app_env" }}{{ $e.API_KEY }}`` |
-| `resolveVault` | `resolveVault <name> [query]` | Lazily fetches raw `[]map[string]any` entries from an allowlisted vault (no `envs:` or `templates:` rules applied), optionally filtered by a pure Go `text/template` boolean `query`.<br>``{{ resolveVault "work" `{{ hasTag "prod" .tags }}` }}`` |
+| `resolveVault` | `resolveVault <name> [query]` | Lazily fetches raw `[]map[string]any` entries sorted by `(path, title, uuid)` from an allowlisted vault (no `envs:` or `templates:` rules applied), optionally filtered by a pure Go `text/template` boolean `query` (rejects `exec` and resolvers).<br>``{{ resolveVault "work" `{{ hasTag "prod" .tags }}` }}`` |
 | `resolveTemplate` | `resolveTemplate <name>` | Lazily renders a named `templates:` generator (`template`, `json`, `yaml`, or `dotenv`) and returns its string output. Requires allowlisting in `allow.templates`.<br>`{{ resolveTemplate "base_json" }}` |

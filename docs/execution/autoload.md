@@ -75,7 +75,7 @@ Each item in `autoload[].envs[]` can be either:
 1. **A named `envs:` key** (e.g., `"app_env"`), or
 2. **An inline `KEY: VALUE` map**.
 
-Inline map values may use Go `text/template` expressions referencing any variable already resolved by earlier `envs:` items in the same command:
+Inline map values are evaluated in sorted key order and may use Go `text/template` expressions (including opt-in `exec`, `resolveEnv`, `resolveVault`, and `resolveTemplate`) referencing any variable already resolved by earlier `envs:` items or earlier sorted keys in the same inline map:
 
 ```yaml
 autoload:

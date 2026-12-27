@@ -60,7 +60,7 @@ Configure `key_file` (or `key_file_env`) in `config.yaml` **and** run `cloakenv 
 
 ## Entry Fields & Metadata
 
-Each non-deleted KeePass entry (recycle-bin entries are excluded) is returned as a flat `Entry` containing:
+Each KeePass entry under the database root group matching `query:` is returned as a flat `Entry` containing:
 
 - **Canonical metadata**:
   - `title` (`string`): Entry `Title`
@@ -74,15 +74,20 @@ Each non-deleted KeePass entry (recycle-bin entries are excluded) is returned as
   - All custom string fields defined on the entry
   - Binary attachments (loaded into memory as string fields by attachment name)
 
+> [!NOTE]
+> `KeePassProvider.Search` traverses all groups under the root group; use `query:` (either vault-level path prefix or source-level tag/group predicate) to exclude unwanted groups such as a Recycle Bin.
+
 ---
 
 ## Reference Resolution (`resolve_references: true`)
 
 When `resolve_references: true` is set, `cloakenv` expands KeePass placeholders and cross-entry references natively:
-- Entry placeholders: `{TITLE}`, `{USERNAME}`, `{PASSWORD}`, `{URL}`, `{NOTES}`, `{S:CustomField}`
+- Entry placeholders: `{TITLE}`, `{USERNAME}`, `{PASSWORD}`, `{URL}`, `{URL:<component>}`, `{NOTES}`, `{S:CustomField}`
+- Date/time placeholders: `{DT_SIMPLE}`, `{DT_YEAR}`, `{DT_MONTH}`, `{DT_DAY}`, `{DT_HOUR}`, `{DT_MINUTE}`, `{DT_SECOND}`, and UTC variants `{DT_UTC_SIMPLE}`, `{DT_UTC_YEAR}`, `{DT_UTC_MONTH}`, `{DT_UTC_DAY}`, `{DT_UTC_HOUR}`, `{DT_UTC_MINUTE}`, `{DT_UTC_SECOND}`
+- Text transformations: `{T-CONV:/<text>/<method>/}` (evaluated innermost to outermost, max 1000 iterations)
 - Cross-entry references: `{REF:<WantedField>@<SearchIn>:<Text>}` (for example, `{REF:P@T:Shared DB}` or `{REF:U@I:<UUID>}`)
 
-Circular references are detected and fail safely with an error.
+Circular references and recursion depth ≥ 10 fail safely with an error.
 
 ---
 

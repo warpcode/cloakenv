@@ -96,3 +96,33 @@ Specify the explicit kind:
 cloakenv inspect env app
 cloakenv inspect template app
 ```
+
+---
+
+## 7. `exec` Disabled, Denied, or Preview Parsing Error
+
+**Symptoms**:
+- `exec is disabled (set exec.enabled: true to allow)`
+- `exec "foo" is not in exec.allow` / `arguments do not match allow_args policy` / `exec.ErrDot`
+- `fromJSON failed in preview mode: cannot parse <REDACTED:exec> sentinel`
+
+**Resolution**:
+- Enable `exec.enabled: true` and add the bare binary name or absolute path to `exec.allow` (plus matching `allow_args` prefixes if configured). Never reference relative paths (e.g., `./bin/tool`).
+- Run `cloakenv doctor --strict` to verify binary resolution without executing.
+- Templates that pass `exec` stdout into `fromJSON`/`fromYAML` cannot parse `<REDACTED:exec>` during `inspect` or `run --dry-run`; this is expected because preview modes never execute external commands.
+
+---
+
+## 8. Dynamic Template Reference Errors (`resolveEnv`, `resolveVault`, `resolveTemplate`)
+
+**Symptoms**:
+- `dynamic template references are disabled (set templating.dynamic_refs.enabled: true to allow)`
+- `resolveEnv: env "foo" is not in templating.dynamic_refs.allow.envs`
+- `resolution cycle detected: template "a" -> env "b" -> template "a"`
+- `resolution depth exceeded (32) at ...`
+- Missing template file error occurring at render time instead of startup
+
+**Resolution**:
+- Set `templating.dynamic_refs.enabled: true` and explicitly list allowed resource names (or `"*"` as an explicit opt-in) under `templating.dynamic_refs.allow.{envs,templates,vaults}`.
+- Break cyclic references reported by `cloakenv doctor` (or raise `templating.dynamic_refs.max_depth` up to `128` for deep acyclic chains).
+- Because `templates.*.path` is loaded lazily on first render, run `cloakenv doctor` or `config.Validate` to catch missing/empty template files before execution.

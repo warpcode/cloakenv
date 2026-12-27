@@ -18,8 +18,9 @@ flowchart LR
    - Every variable value resolved from `autoload[].envs[]`
    - Full rendered content of every `autoload[].templates[]`
    - Every individual post-rule field value inside each rendered template's `.entries`
+   - Trimmed `exec` stdout when `exec.mask_output: true` (default) and values from dynamically resolved `resolveEnv` / `resolveTemplate` calls (excluding `<REDACTED:exec>` in preview mode)
 2. **Minimum Length Filter (`minMaskSecretLen = 4`)**:
-   Values shorter than 4 bytes or consisting solely of whitespace are excluded from the trie so common values like `"0"`, `"1"`, `"yes"`, or `"no"` do not corrupt ordinary command output.
+   Values shorter than 4 bytes or consisting solely of whitespace are excluded from the trie so common values like `"0"`, `"1"`, `"yes"`, or `"no"` do not corrupt ordinary command output. If no secrets qualify and no cleanup hooks or custom stdio writers are requested, `RunCommandWithOptions` delegates directly to `RunCommand` (`syscall.Exec` on Unix).
 3. **Aho-Corasick Multi-Pattern Automaton**:
    `NewMaskTrie` compiles all qualifying secrets into a deterministic prefix trie with failure links (`internal/runner/masker.go`), enabling linear-time $O(N)$ scanning regardless of how many secrets are loaded.
 4. **Chunk-Boundary Lookahead**:
@@ -30,4 +31,4 @@ flowchart LR
 ## Dry-Run & Inspect Redaction
 
 - **`cloakenv inspect`**: Unconditionally replaces all secret values with `<REDACTED>` and masks any resolved template `path:` values containing secrets.
-- **`cloakenv run --dry-run`**: Masks both the previewed command line and any templated file paths through `MaskTrie` before printing.
+- **`cloakenv run --dry-run`**: Masks the previewed command line, templated file paths, and warnings through `MaskTrie` before printing.

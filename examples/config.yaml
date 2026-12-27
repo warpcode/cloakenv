@@ -14,7 +14,7 @@ keyring:
 audit:
   enabled: false
   log_path: "~/.config/cloakenv/audit.jsonl"
-  format: "jsonl"                              # "jsonl" (default) or "json"
+  format: "jsonl"                              # "jsonl" (default) or "json" (both emit JSON-lines)
 
 # External command execution policy for the `exec` template function (opt-in, argv-only)
 # exec:
@@ -46,6 +46,7 @@ audit:
 #     max_depth: 32                              # Default 32; range 1..128
 
 # Configured read-only vaults (pure retrieval backends; env and keyring are also available implicitly)
+# Note: vault names "search" and "cache" are reserved; "env", "pass", and "keyring" must match their provider.
 vaults:
   work:
     provider: "keepass"
@@ -113,7 +114,7 @@ envs:
           value: "{{ .value }}"
         - type: set
           values:
-            DATABASE_URL: 'postgres://{{ .UserName }}:{{ .password }}@{{ default "localhost" .URL }}:5432/app'
+            DATABASE_URL: 'postgres://{{ .UserName }}:{{ .password }}@{{ default "localhost" (index . "URL") }}:5432/app'
             APP_ENV: "production"
 
     - vault: "os_keyring"
@@ -164,7 +165,7 @@ templates:
     template: |
       {{- range .entries }}
       [{{ .title }}]
-      endpoint = {{ default "https://localhost" .URL }}
+      endpoint = {{ default "https://localhost" (index . "URL") }}
       user = {{ .UserName }}
       {{ end -}}
 

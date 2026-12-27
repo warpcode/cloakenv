@@ -56,6 +56,7 @@ autoload:
 - `env` cannot be combined with `env_path` or `path`.
 - `persist: true` cannot be combined with `env` (no file is written).
 - Duplicate `env` / `env_path` variable names or duplicate literal `path` targets within the same `autoload` rule are rejected.
+- Evaluated `path:` templates (which may use opt-in `exec`, `resolveEnv`, `resolveVault`, and `resolveTemplate`) must not be empty/whitespace, contain null bytes, or end with a path separator. In preview modes (`inspect`, `run --dry-run`), resolved env values interpolated into `path:` are substituted with `<REDACTED>`.
 
 ---
 

@@ -6,8 +6,8 @@ By default, `cloakenv` loads `~/.config/cloakenv/config.yaml`. Override this pat
 
 ## Path Resolution Rules
 
-- Leading `~/` expands to the current user's home directory (`os.UserHomeDir`).
-- Relative paths (in `vault_path`, `key_file`, `audit.log_path`, and `templates.<name>.path`) are resolved relative to the directory containing `config.yaml`, then cleaned with `filepath.Clean`.
+- Leading `~/` expands to the current user's home directory (`os.UserHomeDir`). `exec.cwd` also expands bare `~`.
+- Relative paths (in `vault_path`, `key_file`, `audit.log_path`, `exec.cwd`, and `templates.<name>.path`) are resolved relative to the directory containing `config.yaml`, then cleaned with `filepath.Clean`.
 
 ---
 
@@ -27,7 +27,7 @@ By default, `cloakenv` loads `~/.config/cloakenv/config.yaml`. Override this pat
 
 ---
 
-## 1. `cache`, `keyring`, and `audit`
+## 1. `cache`, `keyring`, `audit`, `exec`, and `templating`
 
 ```yaml
 cache:
@@ -40,28 +40,30 @@ keyring:
 audit:
   enabled: false         # Default: false
   log_path: "~/.config/cloakenv/audit.jsonl"
-  format: "jsonl"        # "jsonl" (default) or "json"
+  format: "jsonl"        # "jsonl" (default) or "json" (both emit JSON-lines)
 
 exec:
-  enabled: false         # Opt-in; default: false
+  enabled: false         # Opt-in YAML bool; default: false
   timeout: "5s"          # Default: 5s; maximum: 60s
   max_output_bytes: 1048576  # Default: 1 MiB; maximum: 16 MiB
-  inherit_env: false     # Default: false
-  cwd: ""                # Optional working directory (~ expansion supported)
+  inherit_env: false     # YAML bool; default: false
+  cwd: ""                # Optional working directory (~ expansion & config-relative anchoring)
   env: {}                # Explicit child environment overrides
   allow: []              # Required non-empty list of bare names or absolute paths when enabled
-  mask_output: true      # Default: true (register stdout in MaskSecrets)
+  mask_output: true      # YAML bool; default: true (register stdout in MaskSecrets)
   allow_args: {}         # Optional per-command argv prefixes: map[string][][]string
 
 templating:
   dynamic_refs:
-    enabled: false       # Opt-in; default: false (default-deny)
+    enabled: false       # Opt-in YAML bool; default: false (default-deny)
     allow:
       envs: []           # Exact configured env names or ["*"]
       templates: []      # Exact configured template names or ["*"]
       vaults: []         # Exact configured vault names ("env", "keyring", or vaults:*) or ["*"]
     max_depth: 32        # Default: 32; range: 1..128
 ```
+
+*(Non-boolean YAML values for `exec.{enabled,inherit_env,mask_output}` and `templating.dynamic_refs.enabled` are rejected by `config.Validate` even without `--strict`.)*
 
 ---
 
@@ -73,7 +75,7 @@ templating:
 | `vault_path` | `string` | `keepass`, `pass` | Path to `.kdbx` file or password store directory. |
 | `key_file` | `string` | `keepass` | Optional path to `.key` / `.keyx` / raw key file. |
 | `key_file_env` | `string` | `keepass` | Env var holding a key file path (overrides `key_file` when non-empty). |
-| `resolve_references` | `bool` | `keepass` | Expand KeePass `{REF:...}` and `{TITLE}`/`{PASSWORD}` placeholders (`false` default). |
+| `resolve_references` | `bool` | `keepass` | Expand KeePass `{REF:...}`, date/time, `{T-CONV:...}`, and `{TITLE}`/`{PASSWORD}` placeholders (`false` default). |
 | `address` | `string` | `vault` | Vault server URL (or `VAULT_ADDR`). |
 | `mount_path` | `string` | `vault` | KV secrets engine mount path (optional; defaults to empty, using the first path segment as mount in KV v2). |
 | `engine_version` | `int` | `vault` | `1` or `2` (default `2`). |
@@ -84,28 +86,30 @@ templating:
 | `query` | `string` | `keepass`, `pass`, `vault`, `keyring` | Provider-native scope (path prefix, or comma-separated keys for `keyring`). |
 | `cache` | `VaultCacheConfig` / `bool` / `string` | All | `true`, `"15m"`, or `{ enabled: bool, ttl: string, mode: "keyring"|"encrypted_disk" }`. |
 
+*(Vault name `"search"` is reserved, `"cache"` cannot be shadowed, and `"env"`, `"pass"`, and `"keyring"` must match their provider type.)*
+
 ---
 
 ## 3. `envs.<name>[]` & `templates.<name>.vaults[]` (`VaultSourceConfig`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `vault` | `string` | Yes | Vault name from `vaults:`, or built-in `"env"` / `"keyring"`. |
-| `query` | `string` | No | Go `text/template` boolean predicate (`trimmed output == "true"`). |
+| `vault` | `string` | Yes | Vault name from `vaults:`, or implicit `"env"` / `"keyring"` (`ProviderManager` also registers `pass` as built-in, though `config.Validate` requires declaring `pass` in `vaults:`). |
+| `query` | `string` | No | Pure Go `text/template` boolean predicate (`trimmed output == "true"`; rejects `exec` and dynamic references). |
 | `rules` | `[]RuleConfig` | No | Ordered rules (`pass`, `match`, `set`). Defaults to a single `type: pass`. |
 
 ### `RuleConfig`
 | Field | Rule Type | Description |
 |---|---|---|
 | `type` | All | Required: `"pass"`, `"match"`, or `"set"`. |
-| `include` | `pass` | `[]string` glob patterns (`path.Match`). Defaults to `["*"]`. |
-| `exclude` | `pass` | `[]string` glob patterns (overrides `include`). |
+| `include` | `pass` | `[]string` glob patterns (`path.Match`). Defaults to `["*"]`. Rejects `exec`/resolvers if templated. |
+| `exclude` | `pass` | `[]string` glob patterns (overrides `include`). Rejects `exec`/resolvers if templated. |
 | `key_format` | `pass` | `"env"`, `"snake"`, `"kebab"`, or `"none"`. |
 | `match` | `match` | Key regex pattern. |
 | `value_match` | `match` | Serialized value regex pattern. |
-| `key` | `match` | Required target key expression (`$1`..`$N` / Go template). |
-| `value` | `match` | Optional target value expression (`$1`..`$N` / Go template). |
-| `values` | `set` | `map[string]string` of templated keys to templated values. |
+| `key` | `match` | Required target key expression (`$1`..`$N` / pure Go template; rejects `exec`/resolvers). |
+| `value` | `match` | Optional target value expression (`$1`..`$N` / pure Go template; rejects `exec`/resolvers). |
+| `values` | `set` | `map[string]string` of templated keys (pure; rejects `exec`/resolvers) to templated values (allows opt-in `exec` and dynamic references). |
 
 ---
 
@@ -127,8 +131,8 @@ templating:
 |---|---|---|
 | `match` | `string` | Required regex, command prefix, basename, or `*` wildcard glob. |
 | `command` | `string` | Optional command replacement with `\1`/`$1`/`${name}` capture groups. |
-| `envs` | `[]AutoloadEnvItem` | Ordered list of named `envs:` strings or inline `map[string]string`. |
-| `templates` | `[]AutoloadTemplateConfig` | List of `{ template, env, env_path, path, persist }`. |
+| `envs` | `[]AutoloadEnvItem` | Ordered list of named `envs:` strings or inline `map[string]string` (values allow Go templates including opt-in `exec` and dynamic references). |
+| `templates` | `[]AutoloadTemplateConfig` | List of `{ template, env, env_path, path, persist }` (`path` allows Go templates including opt-in `exec` and dynamic references). |
 
 ---
 

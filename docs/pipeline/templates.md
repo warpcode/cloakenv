@@ -34,13 +34,13 @@ templates:
     template: |
       {{- range .entries }}
       [{{ .title }}]
-      endpoint = {{ default "https://localhost" .URL }}
+      endpoint = {{ default "https://localhost" (index . "URL") }}
       user = {{ .UserName }}
       {{ end -}}
 ```
 
 ### External Template File (`path:`)
-Relative `path:` values are resolved relative to the directory containing `config.yaml` (with `~/` expansion supported):
+Relative `path:` values are resolved relative to the directory containing `config.yaml` (with `~/` expansion supported). `config.Load` normalizes `path:` without reading the file; `TemplatesRenderer` reads it lazily on first render (memoized per session), while `config.Validate` and `cloakenv doctor` read it eagerly for static syntax and existence checks:
 
 ```yaml
 templates:
@@ -68,7 +68,7 @@ templates:
 ```
 
 > [!NOTE]
-> `template:` and `path:` are mutually exclusive; specifying both fails validation.
+> `template:` and `path:` are mutually exclusive; specifying both fails validation. When opted in, `driver: template` (`template:` and `path:`) supports [`exec`](../../README.md#external-command-execution-exec) and [dynamic template references](../../README.md#dynamic-template-references) (`resolveEnv`, `resolveVault`, `resolveTemplate`).
 
 ---
 
@@ -147,4 +147,4 @@ templates:
 ```bash
 cloakenv inspect template service_json
 ```
-`cloakenv inspect template` reports the driver, rendered byte count, matched entries, and post-rules keys with all values replaced by `<REDACTED>`.
+`cloakenv inspect template` reports the driver, rendered byte count (`content_bytes`), matched entries (with `via=` attribution for dynamic references), `Resolution trace:`, post-rules keys (all values replaced by `<REDACTED>`), and any preview `Warnings:`.

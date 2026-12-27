@@ -9,16 +9,18 @@ Every secret backend in `cloakenv` implements the read-only `provider.SecretProv
 | Provider | `provider:` Value | Entry Topology | Implicitly Available? | Authentication | Vault-Level `query:` Scope | Caching Support |
 |---|---|---|---|---|---|---|
 | **KeePass** | `keepass` | Multi-entry (1 `Entry` per record) | No (declare in `vaults:`) | OS keyring (`auth login`) and/or `key_file` | Group/entry path prefix (e.g., `Production/`) | Yes (`keyring` / `encrypted_disk`) |
-| **Password Store** | `pass` | Multi-entry (1 `Entry` per `.gpg` file) | No (declare in `vaults:`) | GPG keyring / `gpg-agent` | Subdirectory path prefix (e.g., `work/`) | Yes (`keyring` / `encrypted_disk`) |
+| **Password Store** | `pass` | Multi-entry (1 `Entry` per `.gpg` file) | Declare in `vaults:`* | GPG keyring / `gpg-agent` | Subdirectory path prefix (e.g., `work/`) | Yes (`keyring` / `encrypted_disk`) |
 | **HashiCorp Vault** | `vault` | Multi-entry (1 `Entry` per KV secret) | No (declare in `vaults:`) | Token (`VAULT_TOKEN` / `token`) or AppRole | KV path prefix (e.g., `prod/`) | Yes (`keyring` / `encrypted_disk`) |
 | **Process Env** | `env` | Single-entry (all env vars in 1 `Entry`) | **Yes** (`vault: env`) | Process environment (in-memory) | Ignored | Yes |
 | **OS Keyring** | `keyring` | Single-entry (requested keys in 1 `Entry`) | **Yes** (`vault: keyring`) | Native OS credential store | Comma-separated key names (e.g., `KEY1,KEY2`) | Yes |
+
+*\*`ProviderManager` also registers `pass` as a built-in scheme, though `config.Validate` requires an explicit `vaults:` declaration when referenced in `envs:` or `templates:`.*
 
 ---
 
 ## Canonical Flat `Entry` Structure
 
-Every provider normalizes record metadata into canonical lowercase keys at the top level of each `Entry`:
+Every provider normalizes record metadata into canonical lowercase keys at the top level of each `Entry` (and `engine.EntryToRawMap` attaches `vault` and `provider` during pipeline evaluation):
 
 ```yaml
 # Conceptual flat Entry map returned by a multi-entry provider
@@ -59,7 +61,7 @@ envs:
           include: ["CI_*", "GITHUB_*"]
 ```
 
-If you declare `env:` or `keyring:` explicitly under `vaults:`, its `provider:` must match its name (`env` must use `provider: env`, `keyring` must use `provider: keyring`). You can also define multiple custom-named `env` or `keyring` vaults (e.g., `os_keyring: { provider: keyring, query: "OPENAI_API_KEY" }`).
+If you declare `env:`, `pass:`, or `keyring:` explicitly under `vaults:`, its `provider:` must match its name (`env` must use `provider: env`, `pass` must use `provider: pass`, and `keyring` must use `provider: keyring`). Vault name `cache` cannot be shadowed and `search` is reserved. You can also define multiple custom-named `env` or `keyring` vaults (e.g., `os_keyring: { provider: keyring, query: "OPENAI_API_KEY" }`).
 
 ---
 

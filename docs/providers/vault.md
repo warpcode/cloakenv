@@ -54,6 +54,7 @@ vaults:
 
 - **KV v2** (`engine_version: 2`, default): Lists keys via `?list=true` under `<mount_path>/metadata/<query>` and reads secret payloads from `<mount_path>/data/<path>`.
 - **KV v1** (`engine_version: 1`): Lists keys via `?list=true` under `<mount_path>/<query>` and reads secret payloads from `<mount_path>/<path>`.
+- HTTP requests use a 30-second client timeout. `config.Load` rejects configurations that specify only one of `role_id` or `secret_id`.
 - Each secret path becomes one flat `Entry`:
   - `path`: Relative secret path under the mount
   - `title`: Leaf secret name

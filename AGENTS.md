@@ -59,7 +59,7 @@ Equivalently, run `make verify` to execute this pipeline. Run `make agents-check
 - **Pure Read-Only Vaults & Flat `Entry`**:
   Vault backends implement read-only `provider.SecretProvider` (`Scheme`, `Initialize`, `GetSecret`, `Validate`) and `provider.SearchableProvider` (`Search`, `GetEntry`) returning raw flat `Entry` (`map[string]any`) maps containing canonical metadata (`title`, `path`, `uuid`, `tags`, `group`) alongside raw secret fields. `Entry.Tags` must never be mutated or lowercased at parse time; case-insensitive matching occurs strictly dynamically.
 - **Built-in `env` & `keyring` Vaults**:
-  `env` and `keyring` are implicitly available as read-only vaults in `envs:` and `templates:` without explicit `vaults:` blocks, while `vaults:` may only override `env` with `provider: env` or `keyring` with `provider: keyring`.
+  `env` and `keyring` are implicitly available as read-only vaults in `envs:` and `templates:` without explicit `vaults:` blocks (`ProviderManager` also registers `pass` as a built-in, though `config.Validate` requires explicit `vaults:` declaration for `pass`). In `vaults:`, `"search"` is reserved, `"cache"` cannot be shadowed, and `"env"`, `"pass"`, and `"keyring"` must use their matching provider.
 - **Declarative `RuleEngine` Pipeline**:
   All filtering, key remapping, formatting, and value transformation happen in `internal/engine/rules.go` (`pass`, `match`, `set` with last-rule-wins semantics and reserved metadata key protection) and `internal/engine/output_pipeline.go` (`EnvsBuilder`, `TemplatesRenderer`), never inside provider wrappers.
 - **Unified Pure Go Templating**:
@@ -67,7 +67,7 @@ Equivalently, run `make verify` to execute this pipeline. Run `make agents-check
 - **Secure `exec` Execution Invariant**:
   `exec` is argv-only, allowlisted, timeout-bound, audited (`exec://<basename>`), and never re-templated. It is opt-in (`exec.enabled: true`), non-executing in preview modes (`inspect`, `run --dry-run`), and rejected in `query:`, `pass`, `match`, and `set` key contexts.
 - **Lazy Dynamic Template Reference Invariant**:
-  `resolveEnv`, `resolveVault`, and `resolveTemplate` are opt-in (`templating.dynamic_refs.enabled: false` default-deny) with per-kind exact-name allowlists (`"*"` explicit opt-in), pure `query:` predicates (rejecting `exec` and resolvers), lazy on-demand resolution (including deferred `templates.*.path` reads during `config.Load`), per-session memoization (including errors, cleared on session close with no global cross-run cache), `ResolveStack` cycle and depth detection (default `32`, max `128`), and strictly secret-free errors, traces, and `Via` labels.
+  `resolveEnv`, `resolveVault`, and `resolveTemplate` are opt-in (`templating.dynamic_refs.enabled: false` default-deny) with per-kind exact-name allowlists (`"*"` explicit opt-in), pure `query:` predicates (rejecting `exec` and resolvers), lazy on-demand resolution (including deferred `templates.*.path` reads during `config.Load`), per-session memoization (including non-cycle/depth errors, cleared on session close with no global cross-run cache), `ResolveStack` cycle and depth detection (default `32`, max `128`), and strictly secret-free errors, traces, and `Via` labels.
 - **Zero-Leak CLI & Verbatim Child Command Pass-Through**:
   The CLI exposes only `run`, `inspect` (unconditional `<REDACTED>`), `auth`, `doctor`, `cache`, `completion`, `version`, and `internal`. Child command arguments in `BuildEnvForCommand` pass through completely verbatim without template evaluation or secret expansion.
 

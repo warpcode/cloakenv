@@ -27,20 +27,20 @@ vaults:
 |---|---|---|---|
 | `provider` | Yes | — | Must be `pass`. |
 | `vault_path` | No | `$PASSWORD_STORE_DIR` or `~/.password-store` | Path to the password store directory. |
-| `query` | No | `""` | Subdirectory/entry prefix to scope lookups (rejects `..` path traversal). |
+| `query` | No | `""` | Subdirectory/entry prefix to scope lookups (rejects `..`, `.`, and empty segments). |
 | `cache` | No | disabled | Per-vault [caching configuration](caching.md). |
 
 ---
 
 ## `.gpg` Entry Parsing Rules
 
-Each `.gpg` file inside `vault_path` (excluding hidden `.git` / `.gpg-id` files) is decrypted in memory via `gpg --decrypt --quiet --batch` and parsed into a flat `Entry`:
+Each `.gpg` file inside `vault_path` (excluding hidden directories such as `.git` and non-`.gpg` files such as `.gpg-id`) is decrypted in memory via `gpg --batch --use-agent --quiet --decrypt <filePath>` and parsed into a flat `Entry`:
 
 1. **Line 1 (Password)**:
    - Always stored as both `Password` and `password`.
 2. **Subsequent Lines (`Key: Value`)**:
    - Lines formatted as `Key: Value` (split on the first `:`) are exposed as top-level attributes (e.g., `username: alice`, `api_key: sk-...`).
-   - Lines starting with `tags:` or `Tags:` are parsed into the canonical `tags` slice (splitting on commas or whitespace).
+   - Lines starting with `tags:` or `Tags:` (case-insensitive) are parsed into the canonical `tags` slice by splitting on commas and trimming whitespace (`utils.ParseTagString`).
 3. **Canonical Metadata**:
    - `path`: Relative path without `.gpg` extension (e.g., `"work/openai"`)
    - `title`: File basename without `.gpg` (e.g., `"openai"`)
