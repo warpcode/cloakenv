@@ -19,7 +19,7 @@ audit:
 |---|---|---|
 | `enabled` | `false` | Enables or disables structured audit logging. |
 | `log_path` | `~/.config/cloakenv/audit.jsonl` | Destination file path (`~/` and relative paths anchored to `config.yaml` directory). |
-| `format` | `"jsonl"` | Must be `"jsonl"` or `"json"`. |
+| `format` | `"jsonl"` | `"jsonl"` or `"json"` (both emit newline-delimited JSON event lines). |
 
 ---
 
@@ -27,7 +27,7 @@ audit:
 
 - Parent directories are created with `0700` permissions.
 - The log file is opened append-only (`O_CREATE|O_WRONLY|O_APPEND`) with `0600` permissions (`chmod 0600` enforced on open) and synced (`fsync`) after every event.
-- **Zero-secret guarantee**: Audit records only contain the vault target URI (`<vault>://`), caller binary, process/user metadata, and outcome—never secret keys, entry titles, or secret values.
+- **Zero-secret guarantee**: Audit records only contain the target URI (`<vault>://` or `exec://<basename>`), caller binary, process/user metadata, and outcome—never secret keys, entry titles, `exec` arguments, or secret values.
 
 ---
 
@@ -52,9 +52,9 @@ Each line is a JSON object (`audit.Event`):
 |---|---|---|
 | `timestamp` | `string` | UTC RFC3339Nano timestamp. |
 | `uri` | `string` | Target URI accessed (e.g., `work://` or `exec://gh`). |
-| `target` | `string` | Target vault URI. |
+| `target` | `string` | Target URI (same value as `uri`). |
 | `caller` | `string` | Basename of invoking binary (`os.Args[0]`). |
 | `pid` | `int` | Process ID. |
 | `uid` | `int` | Numeric user ID (omitted on Windows). |
 | `subcommand` | `string` | CLI subcommand (`run`, `inspect`, etc.). |
-| `outcome` | `string` | `"SUCCESS"`, `"DENIED"`, or `"ERROR"`. |
+| `outcome` | `string` | `"SUCCESS"`, `"DENIED"` (including disabled/disallowed `exec` and denied `resolveVault`), or `"ERROR"`. |

@@ -43,6 +43,14 @@ In many workflows—especially when AI coding agents or automated scripts run in
 
 ---
 
-## 5. Supply Chain Security
+## 5. `exec`, Dynamic Reference & Runner Controls
+
+- **Opt-in `exec` (disabled by default)**: `exec.enabled: false` fails closed. When enabled, binaries execute strictly via argv slice (no shell) against `exec.allow` (bare names or absolute paths; relative paths, globs, and `exec.ErrDot` rejected) and optional `allow_args` prefixes, with bounded `timeout` (process-group kill on Unix/Windows), `max_output_bytes`, isolated child environment (`inherit_env: false`; when `true`, `CLOAKENV_*` and internal token env vars are stripped), and non-executing preview modes (`<REDACTED:exec>`). See [ADR-0004](../adr/0004-secure-exec-template-function.md).
+- **Default-deny dynamic references**: `templating.dynamic_refs.enabled: false` by default, with per-kind exact-name allowlists (or explicit `"*"`), pure `query:` predicates (rejecting `exec` and resolvers), `ResolveStack` cycle/depth enforcement (default `32`, max `128`), and per-session memoization cleared on `TemplateSession.Close()`. Errors, traces, and `Via` labels never include secret values. See [ADR-0005](../adr/0005-lazy-dynamic-template-references.md).
+- **Command & env validation (`runner`)**: Rejects null bytes, empty/`.`/`..`/CR/LF commands, whitespace/control chars in environment variable keys, `exec.ErrDot` PATH resolution, and `.bat`/`.cmd` batch files on Windows. Stream masking skips values shorter than 4 bytes (`minMaskSecretLen = 4`).
+
+---
+
+## 6. Supply Chain Security
 
 Official releases ship with SHA-256 `checksums.txt`, keyless Sigstore/Cosign bundles (`.sigstore.json`), and SLSA Level 3 build provenance attestations. See [Installation & Verification](../getting-started/installation.md#cryptographic-release-verification).

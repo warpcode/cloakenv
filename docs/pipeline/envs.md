@@ -42,7 +42,7 @@ envs:
           key_format: env
         - type: set
           values:
-            DATABASE_URL: 'postgres://{{ .UserName }}:{{ .password }}@{{ default "localhost" .URL }}:5432/app'
+            DATABASE_URL: 'postgres://{{ .UserName }}:{{ .password }}@{{ default "localhost" (index . "URL") }}:5432/app'
 
     # 2. AI API keys from OS Keyring
     - vault: os_keyring

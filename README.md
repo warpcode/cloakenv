@@ -221,13 +221,13 @@ Every vault provider is strictly read-only and returns flat `Entry` maps contain
 - `tags` — List of tags (case-preserved; matched dynamically by `hasTag`)
 - `group` — Group metadata map (`name`, `path`, `uuid`) when present
 
-`env` and `keyring` are implicitly available by name without needing `vaults:` blocks, or can be explicitly declared to scope keys with `query:`.
+`env` and `keyring` are implicitly available by name without needing `vaults:` blocks, or can be explicitly declared to scope keys with `query:` (vault name `search` is reserved, `cache` cannot be shadowed, and `env`, `pass`, and `keyring` must match their provider).
 
 ### Declarative `envs:` & `RuleEngine` (`pass`, `match`, `set`)
 
-Each named environment under `envs:` is an ordered list of vault sources (`vault`, optional Go `text/template` `query:` predicate, and ordered `rules:`).
+Each named environment under `envs:` is an ordered list of vault sources (`vault`, optional pure Go `text/template` `query:` predicate, and ordered `rules:`).
 
-- **`type: pass`**: Copies entry attributes matching optional `include` globs while excluding `exclude` globs (`exclude` overrides `include`), formatting keys with `key_format` (`none`, `env`, `snake`, `kebab`). Reserved metadata keys (`title`, `path`, `uuid`, `tags`, `group`, `vault`, `provider`) are never emitted by wildcards.
+- **`type: pass`**: Copies entry attributes matching optional `include` globs while excluding `exclude` globs (`exclude` overrides `include`), formatting keys with `key_format` (`none`, `env`, `snake`, `kebab`). Reserved metadata keys (`title`, `path`, `uuid`, `tags`, `group`, `vault`, `provider`) are never emitted by catch-all wildcards (`*`, `**`, or omitted `include`), though explicit `include:` entries still emit them.
 - **`type: match`**: Matches attribute key regex (`match`) and/or serialized value regex (`value_match`), and renders target `key` and `value` using Go `text/template` (with `$1` / `${1}` capture expansions evaluated safely before template parsing).
 - **`type: set`**: Evaluates a map of `values:` templates (`key: template`) with access to `.output` and entry fields, overwriting keys with last-rule-wins semantics.
 
@@ -244,7 +244,7 @@ Named templates under `templates:` produce structured payloads or hydrated files
 
 ## CLI Command Reference
 
-Global flags available before subcommands:
+Global flags are accepted anywhere before `--` (conventionally before subcommands):
 - `-c <config_path>` — Load an alternate configuration file (default: `~/.config/cloakenv/config.yaml`)
 - `-h, --help` — Display help information
 - `-v, --version` — Print version information
@@ -258,7 +258,7 @@ cloakenv [-c config_path] run [-E] [--no-autoload] [--dry-run] -- <command> [arg
 **Flags:**
 - `-E` — Start with an empty environment (do not inherit parent process environment)
 - `--no-autoload` — Disable command autoloading rules for this execution
-- `--dry-run` — Preview resolved environment keys, templates (redacted), and command without executing
+- `--dry-run` — Preview resolved environment keys, templates (redacted), warnings, and command without executing
 
 ### `inspect` — Preview Resolved Envs & Templates (`<REDACTED>`)
 
@@ -282,7 +282,7 @@ cloakenv [-c config_path] auth forget <vault>
 cloakenv [-c config_path] auth status [vault] [-o text|json|yaml]
 ```
 
-Prompts securely (or reads from stdin) to save vault unlock credentials in the OS keyring (`login`), remove stored credentials (`forget`), or check vault unlock and connection readiness (`status`).
+Prompts securely (or reads a line from stdin) to save KeePass vault unlock credentials in the OS keyring (`login`), remove stored KeePass credentials (`forget`), or check vault unlock and connection readiness for any configured vault (`status`).
 
 ### `cache` — Local Encrypted Cache Management
 
@@ -291,7 +291,7 @@ cloakenv [-c config_path] cache clear
 cloakenv [-c config_path] cache prune
 ```
 
-Clears all cached vault entries or prunes expired cache records from the encrypted local cache.
+Clears all cached entries (standalone cache dir plus per-vault caches) or prunes expired cache records from the standalone cache and `encrypted_disk` per-vault caches (`keyring` mode entries are shredded on read).
 
 ### `doctor` — Diagnose Environment & Config
 
@@ -299,7 +299,7 @@ Clears all cached vault entries or prunes expired cache records from the encrypt
 cloakenv [-c config_path] doctor [--strict]
 ```
 
-Validates `config.yaml` schema, template syntax and function signatures, autoload regexes, stale ephemeral files, keyring availability, and vault reachability (`--strict` treats warnings as errors).
+Validates `config.yaml` schema, template syntax and function signatures, autoload regexes, `exec:` allowlist policy (non-executing), `templating.dynamic_refs` policy and static reference graph/cycles, cache directory permissions (`0700`), stale ephemeral files, and vault reachability (`--strict` enforces unknown-field rejection and treats warnings as errors).
 
 ### `completion` — Generate Shell Autocompletion Scripts
 
@@ -316,7 +316,7 @@ cloakenv version
 ### `internal` — Developer & Hook Helpers
 
 ```bash
-cloakenv [-c config_path] internal match-alias -- <command> [args]
+cloakenv [-c config_path] internal match-alias [--json] -- <command> [args]
 cloakenv [-c config_path] internal list-vaults
 ```
 
@@ -367,7 +367,7 @@ vaults:
     query: prod/
 ```
 
-Supports KV v1 and KV v2 with token (`token` / `VAULT_TOKEN`) or AppRole (`role_id`/`secret_id` or `VAULT_ROLE_ID`/`VAULT_SECRET_ID`) authentication.
+Supports KV v1 and KV v2 with `VAULT_ADDR` / `VAULT_NAMESPACE` env fallbacks and token (`token` / `VAULT_TOKEN`) or AppRole (`role_id`/`secret_id` or `VAULT_ROLE_ID`/`VAULT_SECRET_ID`) authentication.
 
 ### Process Environment (`env`)
 
@@ -407,15 +407,15 @@ vaults:
 
 ## Pure Go Template Functions Reference
 
-All template expressions compile with `.Option("missingkey=error")` and accept only pure functions validated statically by `config.Validate` / `cloakenv doctor`:
+All template expressions compile with `.Option("missingkey=error")` and accept only registered functions validated statically by `config.Validate` / `cloakenv doctor`:
 
 - **Tag & Fallback Helpers**:
-  - `hasTag "prod" .tags` — Case-insensitive tag membership test
+  - `hasTag "prod" .tags` — Case-insensitive tag membership test (`[]string`, `[]any`, or comma-delimited string)
   - `default <fallback> <val...>` — Returns first non-empty value or fallback
   - `coalesce <val...>` — Returns first non-empty string representation
   - `list <items...>` — Constructs an `[]any` slice for helpers such as `exec`
 - **Serialization & Formatting**:
-  - `toEnv` / `toKv` — Formats a map (`map[string]any` or `map[string]string`) as sorted `KEY=VALUE` lines, skipping reserved metadata keys
+  - `toEnv` / `toKv` — Formats a map (`map[string]any` or `map[string]string`) as sorted `KEY=VALUE` lines, skipping reserved metadata keys (`title`, `path`, `uuid`, `tags`, `group`, `vault`, `provider`, `meta`, `entries`, `attributes`, `original`, `output`)
   - `toJSON` / `toJson` / `json` — Serializes value to compact JSON
   - `fromJSON` / `fromJson` — Parses JSON string
   - `toYAML` / `toYaml` / `yaml` — Serializes value to YAML
@@ -452,7 +452,7 @@ exec:
   timeout: "5s"             # default 5s; maximum 60s
   max_output_bytes: 1048576 # default 1 MiB; maximum 16 MiB
   inherit_env: false        # default false (isolated environment)
-  cwd: ""                   # optional working directory (supports ~ expansion)
+  cwd: ""                   # optional working directory (~ expansion supported)
   env:
     PATH: "/usr/local/bin:/usr/bin:/bin"
     HOME: "/home/user"
@@ -484,7 +484,7 @@ exec:
 - **Security caveats & trade-offs**:
   - Binary resolution via `exec.LookPath` and symlink canonicalization rejects `exec.ErrDot` and relative paths, but remains subject to standard OS TOCTOU if allowlisted directories are writable by untrusted users.
   - `mask_output: true` (default) registers the full trimmed `exec` stdout string in the child stream masker (`MaskSecrets`) — extracted sub-values from JSON/YAML are masked when emitted as resolved env or template values — at the cost of potential over-masking if a binary returns common words; set `mask_output: false` to opt out.
-  - Identical `(resolvedPath, args...)` calls are memoized per resolution session; audit logs record `exec://<basename>` with `SUCCESS`/`ERROR`/`DENIED` and never record arguments or output.
+  - Identical `(resolvedPath, args...)` calls are memoized per resolution session; audit logs record `exec://<basename>` with `SUCCESS`/`ERROR`/`DENIED` (including when disabled or rejected by policy/`allow_args`) and never record arguments or output.
 
 ---
 
@@ -530,7 +530,7 @@ templating:
 ### Laziness, Memoization, Cycles & Observability
 
 - **Lazy loading & `templates.*.path` timing**: Only referenced resources are resolved; `config.Load` normalizes `templates.*.path` without reading files from disk, and `TemplatesRenderer` reads `path:` lazily on first render (memoized per session). Consequently, a missing template file fails at render time (or during `config.Validate` / `cloakenv doctor`) rather than at `config.Load`. Static `vaults:` declared directly on a template remain eager because they populate `.entries`.
-- **Per-session memoization**: Repeated calls within a single command/preview session reuse memoized results and errors without refetching, and secret-bearing session maps are cleared when the session ends.
+- **Per-session memoization**: Repeated calls within a single command/preview session reuse memoized results and non-cycle/depth errors without refetching, and secret-bearing session maps are cleared when the session ends.
 - **Cycle & depth detection**: A per-session `ResolveStack` tracks `env:<name>`, `template:<name>`, and `vault:<name>` frames, rejecting self, multi-node, and cross-kind cycles (`resolution cycle detected: template "a" -> env "b" -> template "a"`) as well as recursion exceeding `max_depth` (`resolution depth exceeded (32) at ...`). Errors contain resource names only, never secret values.
 - **Inspection & diagnostics**: `cloakenv inspect` resolves dynamic references in read-only preview mode, displays `ResolutionTrace` and `Via` source labels (e.g. `template "base_json"`), and redacts all values (`<REDACTED>`). `cloakenv doctor` prints the static reference graph for constant-name references, notes dynamic-name calls as runtime-checked, and warns on static cycles.
 

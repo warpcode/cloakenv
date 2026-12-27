@@ -45,23 +45,24 @@ vaults:
 | **`keyring`** (default) | OS Keyring service `<prefix>_vault_cache`, account `cache_v2/<sha256(vaultName + ":" + location)>` | Managed by OS Keychain / Secret Service / Credential Manager | **Zero** disk files |
 | **`encrypted_disk`** | `<UserCacheDir>/<prefix>/vaults/<vault_hash>/<entry_hash>` (typically `~/.cache/cloakenv/vaults/...`) | **AES-256-GCM** using a 32-byte random master key stored in OS keyring (`cache_disk_token`). Files created with `0600` inside `0700` dirs. | Encrypted blobs only |
 
-### `encrypted_disk` Binary Layout & Scrubbing
-- Each encrypted cache file stores `[12-byte GCM nonce][AES-256-GCM ciphertext + auth tag]`, where the encrypted plaintext contains a 16-byte header (`[8-byte big-endian write timestamp][8-byte big-endian TTL]`) followed by the cached payload.
+### Binary Layout, Lazy Init & Scrubbing
+- When caching is enabled on a vault, backend initialization (for example, unlocking KeePass or contacting Vault) is deferred lazily until a cache miss.
+- Both storage modes encode a 16-byte header (`[8-byte big-endian write timestamp][8-byte big-endian TTL]`) followed by the cached payload (`keyring` stores this hex-encoded in the OS keyring; `encrypted_disk` wraps it in `[12-byte GCM nonce][AES-256-GCM ciphertext + auth tag]`).
 - Intermediate plaintext buffers are scrubbed in memory using `utils.ZeroBytes`.
-- Expired entries are automatically deleted on read.
+- Expired entries are automatically deleted (and zero-overwritten on disk) on read.
 
 ---
 
 ## Managing the Cache
 
 ### Prune Expired Entries
-Remove only expired cache entries:
+Remove expired cache entries from the standalone cache directory (`<UserCacheDir>/<prefix>`) and `encrypted_disk` per-vault caches (malformed/un-decryptable vault cache files are also removed). Because OS keyring backends do not support enumeration, expired `keyring` cache entries are shredded on read rather than by `cache prune`:
 ```bash
 cloakenv cache prune
 ```
 
 ### Clear All Cached Entries
-Purge all cached entries across all vaults:
+Purge all cached entries from the standalone cache directory and across all configured vaults with caching enabled (`keyring.DeleteAll` on `<prefix>_vault_cache` for `keyring` mode; zero-overwrite and unlink for `encrypted_disk` mode):
 ```bash
 cloakenv cache clear
 ```

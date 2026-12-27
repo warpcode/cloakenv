@@ -21,7 +21,7 @@ model_list:
   - model_name: {{ .model_name }}
     litellm_params:
       model: {{ .litellm_model }}
-      api_base: {{ default "https://api.openai.com/v1" .api_base }}
+      api_base: {{ default "https://api.openai.com/v1" (index . "api_base") }}
       api_key: {{ .api_key }}
 {{- end }}
 ```
