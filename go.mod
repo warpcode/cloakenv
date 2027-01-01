@@ -3,9 +3,9 @@ module github.com/warpcode/cloakenv
 go 1.26.6
 
 require (
-	github.com/tobischo/gokeepasslib/v3 v3.7.1
+	github.com/tobischo/gokeepasslib/v3 v3.7.2
 	github.com/zalando/go-keyring v0.2.8
-	golang.org/x/term v0.48.0
+	golang.org/x/term v0.49.0
 	gopkg.in/yaml.v3 v3.0.1
 )
 
@@ -13,6 +13,6 @@ require (
 	github.com/danieljoos/wincred v1.2.3 // indirect
 	github.com/godbus/dbus/v5 v5.2.2 // indirect
 	github.com/tobischo/argon2 v0.2.0 // indirect
-	golang.org/x/crypto v0.58.1-0.20261009181718-2f1f834330b2 // indirect
-	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/crypto v0.61.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
 )
