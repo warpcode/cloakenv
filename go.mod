@@ -4,7 +4,7 @@ go 1.26.6
 
 require (
 	github.com/tobischo/gokeepasslib/v3 v3.7.1
-	github.com/zalando/go-keyring v0.2.8
+	github.com/zalando/go-keyring v0.2.9
 	golang.org/x/term v0.48.0
 	gopkg.in/yaml.v3 v3.0.1
 )
